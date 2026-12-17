@@ -151,6 +151,11 @@ jobs:
 
         & $cli setValue $f '$.app.missing' x --only-if-exists --quiet
         if ($LASTEXITCODE -ne 0) { Write-Error "OnlyIfExists skip should succeed"; exit 1 }
+        $sensOut = (& $cli setValue $f '$.app.level' 'TopSecret_42' --sensitive) -join "`n"
+        if ($LASTEXITCODE -ne 0 -or $sensOut -match 'TopSecret_42' -or $sensOut -notmatch 'after:\s+\*\*\*\*\*\*') { Write-Error "jsoncli --sensitive failed or leaked secret: $sensOut"; exit 1 }
+        if ((Get-Content $f -Raw | ConvertFrom-Json).app.level -ne 'TopSecret_42') { Write-Error "jsoncli --sensitive did not write unmasked value"; exit 1 }
+        & $cli readValue $f '$.app.level' --sensitive 2>$null
+        if ($LASTEXITCODE -ne 2) { Write-Error "jsoncli readValue --sensitive should fail with exit code 2"; exit 1 }
         & $cli setValue $f '$.app.missing' x --quiet
         if ($LASTEXITCODE -eq 0) { Write-Error "setValue on a missing path should fail"; exit 1 }
         Write-Host "jsoncli harness smoke test passed"

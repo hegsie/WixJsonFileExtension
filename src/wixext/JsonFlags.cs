@@ -18,6 +18,8 @@
 		CreateBackup = 2048,
 		RestoreOnUninstall = 4096,
 		// Formatted="no": the custom action reads Value literally instead of MSI-formatting it.
-		RawValue = 8192
+		RawValue = 8192,
+		// Sensitive="yes": mask Value and before/after snapshots in MSI and transform logs.
+		Sensitive = 16384
 	}
 }

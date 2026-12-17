@@ -312,6 +312,11 @@
         <Json:JsonFile Id="rawArray" File="[#EmptyConfig]" ElementPath="/Typed/RawArray" Value='["a","b"]' Formatted="no" ValueType="json" Action="createJsonPointerValue" Sequence="16" />
         <!-- The same text through Formatted="yes" (the default) with escaped brackets. -->
         <Json:JsonFile Id="escapedArray" File="[#EmptyConfig]" ElementPath="/Typed/EscapedArray" Value='[\[]"c","d"[\]]' ValueType="json" Action="createJsonPointerValue" Sequence="17" />
+
+        <!-- Sensitive="yes" coverage (issue #63): writes the real secret to the JSON file while
+             masking it as ****** in MSI logs (including verbose/dry-run) and the transform log. -->
+        <Json:JsonFile Id="sensitiveCreate" File="[#EmptyConfig]" ElementPath="/Sensitive/ApiKey" Value="InitialSecret_111" Action="createJsonPointerValue" Sensitive="yes" Sequence="18" />
+        <Json:JsonFile Id="sensitiveUpdate" File="[#EmptyConfig]" ElementPath="$.Sensitive.ApiKey" Value="SuperSecretApiKey_987654321" Action="setValue" Sensitive="yes" Sequence="19" />
       </Component>
 
       <!-- Install/uninstall timing (On attribute) coverage against a JSON file that outlives the

@@ -35,7 +35,6 @@ extern "C" UINT WINAPI ExecJsonFile(
     ExitOnFailure(hr, "WixJsonFile: Failed to initialize ExecJsonFile")
 
     hr = WcaGetProperty(L"CustomActionData", &pwzCustomActionData);
-    WcaLog(LOGMSG_TRACEONLY, "WixJsonFile: CustomActionData: %ls", pwzCustomActionData);
     ExitOnFailure(hr, "WixJsonFile: Failed to get CustomActionData")
 
     pwz = pwzCustomActionData;
@@ -43,6 +42,14 @@ extern "C" UINT WINAPI ExecJsonFile(
     // Header written by the scheduler: options, phase, transform log path.
     hr = WcaReadIntegerFromCaData(&pwz, &iOptions);
     ExitOnFailure(hr, "WixJsonFile: Failed to read options from custom action data")
+    if (iOptions & JSON_OPTION_HAS_SENSITIVE)
+    {
+        WcaLog(LOGMSG_TRACEONLY, "WixJsonFile: CustomActionData: <redacted>");
+    }
+    else
+    {
+        WcaLog(LOGMSG_TRACEONLY, "WixJsonFile: CustomActionData: %ls", pwzCustomActionData);
+    }
     hr = WcaReadStringFromCaData(&pwz, &sczPhase);
     ExitOnFailure(hr, "WixJsonFile: Failed to read phase from custom action data")
     hr = WcaReadStringFromCaData(&pwz, &sczTransformLog);
@@ -111,7 +118,8 @@ extern "C" UINT WINAPI ExecJsonFile(
             // Synthesized by the uninstall scheduler: put the backup back before anything else
             // touches the file. No backup is not an error - the file was never modified, or it
             // was already restored.
-            trace.before = DescribeJsonAtPath(sczFile, "$", false);
+            const bool fSensitiveRestore = IsSensitiveFlags(iFlags);
+            trace.before = fSensitiveRestore ? std::string(JSON_SENSITIVE_MASK) : DescribeJsonAtPath(sczFile, "$", false);
             if (iOptions & JSON_OPTION_DRYRUN)
             {
                 WcaLog(LOGMSG_STANDARD, "WixJsonFile: DRY RUN - would restore '%ls' from '%ls'", sczFile, JsonBackupPath(sczFile, sczBackupSuffix).c_str());
@@ -123,7 +131,7 @@ extern "C" UINT WINAPI ExecJsonFile(
                 bool fRestored = false;
                 hr = RestoreJsonFileBackup(sczFile, sczBackupSuffix, &fRestored);
                 trace.outcome = FAILED(hr) ? "failed" : (fRestored ? "applied" : "skipped");
-                trace.after = DescribeJsonAtPath(sczFile, "$", false);
+                trace.after = fSensitiveRestore ? std::string(JSON_SENSITIVE_MASK) : DescribeJsonAtPath(sczFile, "$", false);
             }
         }
         else
@@ -186,7 +194,7 @@ extern "C" UINT WINAPI ExecJsonFile(
                 entry["file"] = fileUtf8;
                 entry["action"] = fRestoreRecord ? "restoreBackup" : JsonActionName(iFlags);
                 entry["elementPath"] = pathUtf8;
-                entry["value"] = valueUtf8;
+                entry["value"] = IsSensitiveFlags(iFlags) ? std::string(JSON_SENSITIVE_MASK) : valueUtf8;
                 entry["index"] = iIndex;
                 entry["flags"] = iFlags;
                 if (jvtAuto != iValueType) { entry["valueType"] = JsonValueTypeName(iValueType); }

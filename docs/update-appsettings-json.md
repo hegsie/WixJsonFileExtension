@@ -65,6 +65,7 @@ msiexec /i MyApp.msi DB_SERVER=sql01 API_URL=https://api.contoso.com PORT=8080
 - If the install fails or is cancelled, every change is rolled back.
 - Key order, indentation and line endings in the file are preserved, so diffs stay small.
 - Add `OnlyIfExists="yes"` to change a value only when it is already present.
+- Add `Sensitive="yes"` for passwords, API keys, or connection strings so values and before/after snapshots are masked as `******` in MSI and transform logs (pair with `<Property Id="MsiHiddenProperties" Value="DB_PASSWORD" />` when the value comes from an MSI property).
 
 ## Next steps
 

@@ -86,10 +86,11 @@ namespace WixJsonFileExtension.Tests
         [Fact]
         public void JsonFlags_BackupModifiersDoNotOverlapActionsOrOtherModifiers()
         {
-            // The custom action tests bit positions 11 and 12 for these; they must stay clear of
-            // every action bit (1..512) and the ValidateSchema/OnlyIfExists modifiers (256, 1024).
+            // The custom action tests bit positions 11, 12 and 14 for these; they must stay clear of
+            // every action bit (1..512) and the ValidateSchema/OnlyIfExists/RawValue modifiers.
             Assert.Equal(2048, (int)JsonFlags.CreateBackup);
             Assert.Equal(4096, (int)JsonFlags.RestoreOnUninstall);
+            Assert.Equal(16384, (int)JsonFlags.Sensitive);
             var all = System.Enum.GetValues(typeof(JsonFlags)).Cast<int>().ToArray();
             Assert.Equal(all.Length, all.Distinct().Count());
             Assert.All(all, v => Assert.Equal(1, System.Numerics.BitOperations.PopCount((uint)v)));

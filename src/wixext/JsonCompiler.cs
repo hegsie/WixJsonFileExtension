@@ -247,6 +247,14 @@ namespace Hegsie.Wix.JsonExtension
 									}
 								}
 								break;
+							case "Sensitive":
+								// Mask the value and before/after snapshots in MSI and transform logs while
+								// still writing the original, unmasked value to the JSON file.
+								if (ParseYesNo(node, sourceLineNumbers, attribute, "Sensitive"))
+								{
+									flags |= (int)JsonFlags.Sensitive;
+								}
+								break;
 							default:
 								ParseHelper.UnexpectedAttribute(node, attribute);
 								break;
@@ -292,6 +300,11 @@ namespace Hegsie.Wix.JsonExtension
 				{
 					Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "ValueType", "Action"));
 				}
+			}
+
+			if ((flags & (int)JsonFlags.Sensitive) != 0 && action == (int)JsonAction.ReadValue)
+			{
+				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "Sensitive", "Action"));
 			}
 
 			if (createBackup)
@@ -402,24 +415,20 @@ namespace Hegsie.Wix.JsonExtension
 		}
 
 		/// <summary>
-		/// Parses a yes/no attribute, reporting anything else as an illegal value (which reads as the default).
+		/// Parses a yes/no attribute (accepting yes/no/true/false per wxs:YesNoTypeUnion),
+		/// reporting anything else as an illegal value (which reads as the default).
 		/// </summary>
 		private bool ParseYesNo(XElement node, SourceLineNumber sourceLineNumbers, XAttribute attribute, string attributeName, bool defaultYes = false)
 		{
-			string value = ParseHelper.GetAttributeValue(sourceLineNumbers, attribute);
-			if (value.Equals("yes", System.StringComparison.OrdinalIgnoreCase))
+			switch (ParseHelper.GetAttributeYesNoValue(sourceLineNumbers, attribute))
 			{
-				return true;
+				case YesNoType.Yes:
+					return true;
+				case YesNoType.No:
+					return false;
+				default:
+					return defaultYes;
 			}
-			if (value.Equals("no", System.StringComparison.OrdinalIgnoreCase))
-			{
-				return false;
-			}
-			if (!string.IsNullOrEmpty(value))
-			{
-				Messaging.Write(ErrorMessages.IllegalAttributeValue(sourceLineNumbers, node.Name.ToString(), attributeName, value, "yes", "no"));
-			}
-			return defaultYes;
 		}
 
 		/// <summary>
@@ -895,6 +904,7 @@ namespace Hegsie.Wix.JsonExtension
 			string value = null;
 			int? sequence = null;
 			bool createIfMissing = true;
+			bool sensitive = false;
 
 			// Parse attributes
 			foreach (var attribute in node.Attributes())
@@ -938,6 +948,9 @@ namespace Hegsie.Wix.JsonExtension
 									"CreateIfMissing", createValue, "yes", "no"));
 								createIfMissing = false; // Default to false for invalid value
 							}
+							break;
+						case "Sensitive":
+							sensitive = ParseYesNo(node, sourceLineNumbers, attribute, "Sensitive");
 							break;
 						default:
 							ParseHelper.UnexpectedAttribute(node, attribute);
@@ -994,6 +1007,10 @@ namespace Hegsie.Wix.JsonExtension
 				elementPath = "$." + key;
 				flags = (int)JsonFlags.SetValue | (int)JsonFlags.OnlyIfExists;
 			}
+			if (sensitive)
+			{
+				flags |= (int)JsonFlags.Sensitive;
+			}
 
 			sequence = ResolveSequence(sequence);
 
@@ -1024,6 +1041,7 @@ namespace Hegsie.Wix.JsonExtension
 			string name = null;
 			string value = null;
 			int? sequence = null;
+			bool sensitive = false;
 
 			// Parse attributes
 			foreach (var attribute in node.Attributes())
@@ -1046,6 +1064,9 @@ namespace Hegsie.Wix.JsonExtension
 							break;
 						case "Sequence":
 							sequence = ToNullableInt(ParseHelper.GetAttributeValue(sourceLineNumbers, attribute));
+							break;
+						case "Sensitive":
+							sensitive = ParseYesNo(node, sourceLineNumbers, attribute, "Sensitive");
 							break;
 						default:
 							ParseHelper.UnexpectedAttribute(node, attribute);
@@ -1088,6 +1109,10 @@ namespace Hegsie.Wix.JsonExtension
 
 			// Create underlying JsonFile symbol with setValue action
 			int flags = (int)JsonFlags.SetValue;
+			if (sensitive)
+			{
+				flags |= (int)JsonFlags.Sensitive;
+			}
 
 			sequence = ResolveSequence(sequence);
 

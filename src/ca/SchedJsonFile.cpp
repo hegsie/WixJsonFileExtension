@@ -55,6 +55,7 @@ static UINT SchedJsonFileCore(
     // LExit is in their scope, so no ExitOnFailure may precede their initialization.
     std::set<std::wstring> capturedFiles;
     std::map<std::wstring, std::wstring> backupFiles;
+    std::set<std::wstring> sensitiveFiles;
 
     PMSIHANDLE hView = NULL;
     PMSIHANDLE hRec = NULL;
@@ -116,14 +117,6 @@ static UINT SchedJsonFileCore(
         WcaLog(LOGMSG_STANDARD, "WixJsonFile: Transform log: %ls", pwzTransformLog);
     }
 
-    // CustomActionData header: options, phase, transform log path. The records follow.
-    hr = WcaWriteIntegerToCaData(iOptions, &pwzCustomActionData);
-    ExitOnFailure(hr, "failed to write options to custom action data")
-    hr = WcaWriteStringToCaData(jpUninstall == phase ? L"uninstall" : L"install", &pwzCustomActionData);
-    ExitOnFailure(hr, "failed to write phase to custom action data")
-    hr = WcaWriteStringToCaData(pwzTransformLog ? pwzTransformLog : L"", &pwzCustomActionData);
-    ExitOnFailure(hr, "failed to write transform log path to custom action data")
-
     hr = ReadJsonFileTable(&pxfcHead, &pxfcTail);
     if (S_FALSE == hr)
     {
@@ -134,6 +127,44 @@ static UINT SchedJsonFileCore(
     MessageExitOnFailure(hr, msierrJsonFileFailedRead, "failed to read WixJsonFile table")
 
     WcaLog(LOGMSG_VERBOSE, "Finished reading WixJsonFile table (%s phase)", jpUninstall == phase ? "uninstall" : "install");
+
+    // Track files that have any sensitive write row (in any phase) so RestoreOnUninstall records
+    // also mask whole-file before/after snapshots in the transform log.
+    for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
+    {
+        std::bitset<32> flags(pxfc->iJsonFlags);
+        if (flags.test(FLAG_SENSITIVE) && !flags.test(FLAG_READVALUE))
+        {
+            sensitiveFiles.insert(pxfc->wzFile);
+            if (JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
+            {
+                iOptions |= JSON_OPTION_HAS_SENSITIVE;
+            }
+        }
+    }
+
+    if (jpUninstall == phase && !(iOptions & JSON_OPTION_HAS_SENSITIVE))
+    {
+        for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
+        {
+            std::bitset<32> flags(pxfc->iJsonFlags);
+            if (flags.test(FLAG_RESTOREBACKUP) &&
+                JsonRowRunsInPhase(TIMING_UNINSTALL, pxfc->isInstalled, pxfc->isAction, jpUninstall) &&
+                sensitiveFiles.count(pxfc->wzFile))
+            {
+                iOptions |= JSON_OPTION_HAS_SENSITIVE;
+                break;
+            }
+        }
+    }
+
+    // CustomActionData header: options, phase, transform log path. The records follow.
+    hr = WcaWriteIntegerToCaData(iOptions, &pwzCustomActionData);
+    ExitOnFailure(hr, "failed to write options to custom action data")
+    hr = WcaWriteStringToCaData(jpUninstall == phase ? L"uninstall" : L"install", &pwzCustomActionData);
+    ExitOnFailure(hr, "failed to write phase to custom action data")
+    hr = WcaWriteStringToCaData(pwzTransformLog ? pwzTransformLog : L"", &pwzCustomActionData);
+    ExitOnFailure(hr, "failed to write transform log path to custom action data")
 
     // Uninstall phase, first: RestoreOnUninstall. Every file that any row of a component being
     // uninstalled asks to restore gets one synthesized "restore" record, ahead of all other records,
@@ -164,7 +195,8 @@ static UINT SchedJsonFileCore(
                 fScheduledRollback = TRUE;
             }
 
-            hr = WcaWriteIntegerToCaData(1 << FLAG_RESTOREBACKUP, &pwzCustomActionData);
+            int iRestoreFlags = (1 << FLAG_RESTOREBACKUP) | (sensitiveFiles.count(pxfc->wzFile) ? (1 << FLAG_SENSITIVE) : 0);
+            hr = WcaWriteIntegerToCaData(iRestoreFlags, &pwzCustomActionData);
             ExitOnFailure(hr, "failed to write restore flags to custom action data")
             hr = WcaWriteStringToCaData(pxfc->wzFile, &pwzCustomActionData);
             ExitOnFailure(hr, "failed to write restore file to custom action data")
@@ -257,8 +289,9 @@ static UINT SchedJsonFileCore(
             ExitOnFailure(hr, "failed to write ElementPath to custom action data: %ls", pxfc->pwzElementPath)
 
             hr = WcaWriteStringToCaData(pxfc->pwzValue, &pwzCustomActionData);
-            WcaLog(LOGMSG_VERBOSE, "Value: %ls", pxfc->pwzValue);
-            ExitOnFailure(hr, "failed to write Value to custom action data: %ls", pxfc->pwzValue)
+            LPCWSTR wzLoggedValue = flags.test(FLAG_SENSITIVE) ? JSON_SENSITIVE_MASK_W : pxfc->pwzValue;
+            WcaLog(LOGMSG_VERBOSE, "Value: %ls", wzLoggedValue);
+            ExitOnFailure(hr, "failed to write Value to custom action data: %ls", wzLoggedValue)
 
             hr = WcaWriteIntegerToCaData(pxfc->iIndex, &pwzCustomActionData);
             WcaLog(LOGMSG_VERBOSE, "Index: %d", pxfc->iIndex);

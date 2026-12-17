@@ -135,6 +135,7 @@ HRESULT UpdateJsonFile(
     WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Processing file '%ls' with flags: %i", wzFile, iFlags);
 
     const bool fPointer = flags.test(FLAG_CREATEVALUE);
+    const bool fSensitive = flags.test(FLAG_SENSITIVE);
     const char* szAction = JsonActionName(iFlags);
 
     // Check if OnlyIfExists flag is set
@@ -219,7 +220,7 @@ HRESULT UpdateJsonFile(
     // (transform log) or verbose logging is on; it is an extra parse of the file, so not otherwise.
     if (pTrace || fVerbose)
     {
-        std::string before = DescribeJsonAtPath(wzFile, elementPath, fPointer);
+        std::string before = fSensitive ? std::string(JSON_SENSITIVE_MASK) : DescribeJsonAtPath(wzFile, elementPath, fPointer);
         if (fVerbose)
         {
             std::string pathUtf8, fileUtf8;
@@ -234,9 +235,10 @@ HRESULT UpdateJsonFile(
     // the file, which is harmless but pointless) touches the disk.
     if (fDryRun)
     {
+        LPCWSTR wzLoggedValue = fSensitive ? JSON_SENSITIVE_MASK_W : wzValue;
         WcaLog(LOGMSG_STANDARD, "WixJsonFile: DRY RUN - would apply %s to '%ls' in '%ls'%s%ls%s (flags=%d, index=%d, valueType=%s)",
             szAction, wzElementPath, wzFile,
-            (wzValue && *wzValue) ? " with value '" : "", (wzValue && *wzValue) ? wzValue : L"", (wzValue && *wzValue) ? "'" : "",
+            (wzValue && *wzValue) ? " with value '" : "", (wzValue && *wzValue) ? wzLoggedValue : L"", (wzValue && *wzValue) ? "'" : "",
             iFlags, iIndex, JsonValueTypeName(iValueType));
         return FinishOperation(pTrace, "dry-run", S_OK, wzFile, elementPath, fPointer, false);
     }
@@ -297,7 +299,7 @@ HRESULT UpdateJsonFile(
     bool create = flags.test(FLAG_CREATEVALUE);
     if (flags.test(FLAG_SETVALUE) || create) {
         WcaLog(LOGMSG_VERBOSE, "Setting JSON value (create=%s)", create ? "true" : "false");
-        hr = SetJsonPathValue(wzFile, elementPath, wzValue, create, iValueType, wzCulture);
+        hr = SetJsonPathValue(wzFile, elementPath, wzValue, create, iValueType, wzCulture, fSensitive);
     }
     else if (flags.test(FLAG_DELETEVALUE)) {
         WcaLog(LOGMSG_VERBOSE, "Deleting JSON value");
@@ -305,19 +307,19 @@ HRESULT UpdateJsonFile(
     }
     else if (flags.test(FLAG_REPLACEJSONVALUE)) {
         WcaLog(LOGMSG_VERBOSE, "Replacing JSON object");
-        hr = SetJsonPathObject(wzFile, elementPath, wzValue);
+        hr = SetJsonPathObject(wzFile, elementPath, wzValue, fSensitive);
     }
     else if (flags.test(FLAG_APPENDARRAY)) {
         WcaLog(LOGMSG_VERBOSE, "Appending to JSON array");
-        hr = AppendJsonArray(wzFile, elementPath, wzValue, iValueType, wzCulture);
+        hr = AppendJsonArray(wzFile, elementPath, wzValue, iValueType, wzCulture, fSensitive);
     }
     else if (flags.test(FLAG_INSERTARRAY)) {
         WcaLog(LOGMSG_VERBOSE, "Inserting into JSON array at index %d", iIndex);
-        hr = InsertJsonArray(wzFile, elementPath, wzValue, iIndex, iValueType, wzCulture);
+        hr = InsertJsonArray(wzFile, elementPath, wzValue, iIndex, iValueType, wzCulture, fSensitive);
     }
     else if (flags.test(FLAG_REMOVEARRAYELEMENT)) {
         WcaLog(LOGMSG_VERBOSE, "Removing element from JSON array");
-        hr = RemoveJsonArrayElement(wzFile, elementPath, wzValue, iValueType, wzCulture);
+        hr = RemoveJsonArrayElement(wzFile, elementPath, wzValue, iValueType, wzCulture, fSensitive);
     }
     else if (flags.test(FLAG_DISTINCTVALUES)) {
         WcaLog(LOGMSG_VERBOSE, "Removing duplicates from JSON array");
@@ -328,7 +330,7 @@ HRESULT UpdateJsonFile(
     if (SUCCEEDED(hr) && flags.test(FLAG_VALIDATESCHEMA) && wzSchemaFile != NULL && L'\0' != *wzSchemaFile)
     {
         WcaLog(LOGMSG_VERBOSE, "Validating JSON against schema: %ls", wzSchemaFile);
-        hr = ValidateJsonSchema(wzFile, wzSchemaFile);
+        hr = ValidateJsonSchema(wzFile, wzSchemaFile, fSensitive);
         if (FAILED(hr))
         {
             WcaLog(LOGMSG_STANDARD, "Schema validation failed");
@@ -337,7 +339,7 @@ HRESULT UpdateJsonFile(
 
     if (pTrace || fVerbose)
     {
-        std::string after = DescribeJsonAtPath(wzFile, elementPath, fPointer);
+        std::string after = fSensitive ? std::string(JSON_SENSITIVE_MASK) : DescribeJsonAtPath(wzFile, elementPath, fPointer);
         if (fVerbose)
         {
             char szHr[16];

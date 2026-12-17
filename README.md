@@ -474,6 +474,7 @@ The `JsonFile` element supports the following actions:
 | `BackupSuffix` | No | Suffix of the backup file, default `.wixbak`. Requires `CreateBackup="yes"` |
 | `RestoreOnUninstall` | No | When `yes`, uninstalling the component copies the backup back over the file and removes the backup, before any `On="uninstall"` modifications of that file. Requires `CreateBackup="yes"`. Default is `no` |
 | `OnlyIfExists` | No | When set to `yes`, the action is only performed if the ElementPath already exists in the JSON file. If the path (or the file itself) does not exist, the operation is skipped and the install continues. This is useful for conditional updates that should only modify existing values without creating new ones. Applies to all write actions. Default is `no` |
+| `Sensitive` | No | When set to `yes`, masks the value and before/after snapshots as `******` in MSI logs (including verbose and dry-run logs) and the JSON transform log while still writing the original, unmasked value to the JSON file. Applies to write actions (not `readValue`). When the value comes from a Windows Installer property (or when reading a secret with `readValue`), also mark the property hidden, e.g. `<Property Id="MsiHiddenProperties" Value="API_KEY" />`. Also supported on `AppSettings` and `ConnectionString`. Default is `no` |
 
 ### Value Typing
 
@@ -1618,7 +1619,7 @@ writes a JSON array with one entry per operation, appended as each operation com
 The NuGet package ships `tools/jsoncli.exe`, a console harness that runs the exact transform code of the custom action against a JSON file, outside of any MSI. Use it to try an `ElementPath` against a sample file, preview an action, or reproduce an operation from a transform log:
 
 ```
-jsoncli <action> <jsonFile> <elementPath> [value] [--index n] [--schema file] [--only-if-exists] [--dry-run] [--quiet]
+jsoncli <action> <jsonFile> <elementPath> [value] [--index n] [--schema file] [--only-if-exists] [--sensitive] [--dry-run] [--quiet]
 jsoncli readValue <jsonFile> <elementPath> [--default value]
 jsoncli validateSchema <jsonFile> <schemaFile>
 ```
