@@ -474,6 +474,7 @@ The `JsonFile` element supports the following actions:
 | `BackupSuffix` | No | Suffix of the backup file, default `.wixbak`. Requires `CreateBackup="yes"` |
 | `RestoreOnUninstall` | No | When `yes`, uninstalling the component copies the backup back over the file and removes the backup, before any `On="uninstall"` modifications of that file. Requires `CreateBackup="yes"`. Default is `no` |
 | `OnlyIfExists` | No | When set to `yes`, the action is only performed if the ElementPath already exists in the JSON file. If the path (or the file itself) does not exist, the operation is skipped and the install continues. This is useful for conditional updates that should only modify existing values without creating new ones. Applies to all write actions. Default is `no` |
+| `Sensitive` | No | When set to `yes`, masks the value and before/after snapshots as `******` in MSI logs (including verbose and dry-run logs) and the JSON transform log while still writing the original, unmasked value to the JSON file. Pair with `MsiHiddenProperties` when the value comes from a Windows Installer property. Also supported on `AppSettings` and `ConnectionString`. Default is `no` |
 
 ### Value Typing
 

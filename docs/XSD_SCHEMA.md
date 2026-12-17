@@ -99,7 +99,8 @@ High-level elements with simplified syntax:
   Key="Environment"            <!-- Required: Dot-notation path -->
   Value="Production"           <!-- Required: Value to set -->
   Sequence="1"                 <!-- Optional: Execution order (default: 1) -->
-  CreateIfMissing="yes" />     <!-- Optional: Create if missing (default: yes) -->
+  CreateIfMissing="yes"        <!-- Optional: Create if missing (default: yes) -->
+  Sensitive="no" />            <!-- Optional: Mask value in logs as ****** (default: no) -->
 ```
 
 #### ConnectionString
@@ -109,7 +110,8 @@ High-level elements with simplified syntax:
   File="[#AppSettings]"        <!-- Required: Path to JSON file -->
   Name="DefaultConnection"     <!-- Required: Connection string name -->
   Value="Server=..."           <!-- Required: Connection string value -->
-  Sequence="1" />              <!-- Optional: Execution order (default: 1) -->
+  Sequence="1"                 <!-- Optional: Execution order (default: 1) -->
+  Sensitive="no" />            <!-- Optional: Mask value in logs as ****** (default: no) -->
 ```
 
 #### LoggingLevel

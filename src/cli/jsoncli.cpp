@@ -34,6 +34,7 @@ static int Usage()
         L"  --index <n>        insertArray position (-1 appends)\n"
         L"  --schema <file>    validate the file against this JSON schema after the operation\n"
         L"  --only-if-exists   skip the operation when elementPath does not exist (OnlyIfExists=\"yes\")\n"
+        L"  --sensitive        mask value and before/after snapshots as '******' (Sensitive=\"yes\")\n"
         L"  --dry-run          report what would be done, write nothing (JSONEXT_DRYRUN=1)\n"
         L"  --quiet            print nothing but errors; rely on the exit code\n"
         L"\n"
@@ -132,6 +133,7 @@ int wmain(int argc, wchar_t* argv[])
     int options = 0;
     int flags = 0;
     bool onlyIfExists = false;
+    bool sensitive = false;
     bool quiet = false;
 
     if (action == L"--help" || action == L"-h" || action == L"/?")
@@ -174,6 +176,7 @@ int wmain(int argc, wchar_t* argv[])
         else if (opt == L"--schema" && next + 1 < argc) { schema = argv[++next]; }
         else if (opt == L"--default" && next + 1 < argc) { defaultValue = argv[++next]; }
         else if (opt == L"--only-if-exists") { onlyIfExists = true; }
+        else if (opt == L"--sensitive") { sensitive = true; }
         else if (opt == L"--dry-run") { options |= JSON_OPTION_DRYRUN; }
         else if (opt == L"--quiet") { quiet = true; }
         else
@@ -194,6 +197,7 @@ int wmain(int argc, wchar_t* argv[])
         return Usage();
     }
     if (onlyIfExists) flags |= 1 << FLAG_ONLYIFEXISTS;
+    if (sensitive) flags |= 1 << FLAG_SENSITIVE;
     if (!schema.empty()) flags |= 1 << FLAG_VALIDATESCHEMA;
 
     JSON_OPERATION_TRACE trace;

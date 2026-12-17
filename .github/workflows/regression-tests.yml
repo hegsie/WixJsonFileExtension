@@ -396,6 +396,9 @@ jobs:
         Check ($set.ReadResults.Present -eq 'Staging') "readValue read existing element ('Staging') -> written back to file"
         Check ($set.ReadResults.Missing -eq 'READ_DEFAULT') "readValue applied DefaultValue for missing element -> written back to file"
 
+        Write-Host "Sensitive (issue #63):"
+        Check ($set.Sensitive.ApiKey -eq 'SuperSecretApiKey_987654321') "Sensitive=yes wrote the original unmasked value to settings.json"
+
         if ($script:failed) { Write-Host "`nOne or more flag-type assertions FAILED"; exit 1 }
         Write-Host "`n✓ All installed-JSON flag-type assertions passed"
 
@@ -473,6 +476,16 @@ jobs:
         Check ($null -ne $ptr -and $ptr.action -eq 'createJsonPointerValue' -and $ptr.after -eq 'Value Not Set') "entry for createJsonPointerValue records the created value"
         Check ((@($entries | Where-Object { -not $_.timestamp -or -not $_.file -or -not $_.hresult })).Count -eq 0) "every entry has timestamp, file and hresult"
         Check ((@($entries | Where-Object { $_.phase -ne 'install' })).Count -eq 0) "all entries are from the install phase"
+
+        # Sensitive="yes" (issue #63): neither secret value may appear in the verbose MSI log or
+        # the transform log, and the transform log entry must show ****** for value/before/after.
+        Check (-not ($content -match "SuperSecretApiKey_987654321")) "verbose MSI install log does not contain the Sensitive=yes secret value"
+        Check (-not ($content -match "InitialSecret_111")) "verbose MSI install log does not contain the previous Sensitive=yes secret value"
+        Check ($content -match "with value '\*\*\*\*\*\*'") "setValue logged ****** for Sensitive=yes"
+        $tlogRaw = Get-Content -Path $tlog -Raw -Encoding UTF8
+        Check (-not ($tlogRaw -match "SuperSecretApiKey_987654321") -and -not ($tlogRaw -match "InitialSecret_111")) "transform log does not contain Sensitive=yes secret values"
+        $sens = $entries | Where-Object { $_.elementPath -eq '$.Sensitive.ApiKey' -and $_.action -eq 'setValue' } | Select-Object -First 1
+        Check ($null -ne $sens -and $sens.value -eq '******' -and $sens.before -eq '******' -and $sens.after -eq '******') "transform log entry for Sensitive=yes masks value, before and after as ******"
 
         if ($script:failed) { Write-Host "`nDiagnostics assertions FAILED"; exit 1 }
         Write-Host "`n✓ Diagnostics assertions passed"

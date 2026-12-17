@@ -1,7 +1,7 @@
 #include "stdafx.h"
 #include "JsonFile.h"
 
-HRESULT SetJsonPathValue(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, bool createValue, int iValueType, __in_z_opt LPCWSTR wzCulture) {
+HRESULT SetJsonPathValue(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, bool createValue, int iValueType, __in_z_opt LPCWSTR wzCulture, bool fSensitive) {
 
     try
     {
@@ -70,7 +70,7 @@ HRESULT SetJsonPathValue(__in_z LPCWSTR wzFile, const std::string& sElementPath,
                 if (!ConvertAuthoredValue(valueUtf8, iValueType, wzCulture, pExisting, newValue, convError))
                 {
                     WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - Value for path '%s' in file '%ls' does not convert to ValueType %s: %s",
-                           sElementPath.c_str(), wzFile, JsonValueTypeName(iValueType), convError.c_str());
+                           sElementPath.c_str(), wzFile, JsonValueTypeName(iValueType), fSensitive ? JSON_SENSITIVE_MASK : convError.c_str());
                     return E_INVALIDARG;
                 }
 
@@ -123,12 +123,12 @@ HRESULT SetJsonPathValue(__in_z LPCWSTR wzFile, const std::string& sElementPath,
                     if (convFailed)
                     {
                         WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - Value for path '%s' in file '%ls' does not convert to ValueType %s: %s",
-                               sElementPath.c_str(), wzFile, JsonValueTypeName(iValueType), convError.c_str());
+                               sElementPath.c_str(), wzFile, JsonValueTypeName(iValueType), fSensitive ? JSON_SENSITIVE_MASK : convError.c_str());
                         return E_INVALIDARG;
                     }
 
                     WcaLog(LOGMSG_STANDARD, "WixJsonFile: Successfully updated path '%s' in file '%ls' with value '%s'",
-                           sElementPath.c_str(), wzFile, valueUtf8.c_str());
+                           sElementPath.c_str(), wzFile, fSensitive ? JSON_SENSITIVE_MASK : valueUtf8.c_str());
 
                     hr = WriteJsonOutput(wzFile, j);
                     if (FAILED(hr))

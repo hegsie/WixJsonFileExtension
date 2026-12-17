@@ -1,7 +1,7 @@
 #include "stdafx.h"
 #include "JsonFile.h"
 
-HRESULT AppendJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, int iValueType, __in_z_opt LPCWSTR wzCulture)
+HRESULT AppendJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, int iValueType, __in_z_opt LPCWSTR wzCulture, bool fSensitive)
 {
     try
     {
@@ -62,7 +62,7 @@ HRESULT AppendJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath, 
             if (!ConvertAuthoredValue(valueUtf8, iValueType, wzCulture, NULL, valueToAppend, convError))
             {
                 WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - Value for path '%s' in file '%ls' does not convert to ValueType %s: %s",
-                       sElementPath.c_str(), wzFile, JsonValueTypeName(iValueType), convError.c_str());
+                       sElementPath.c_str(), wzFile, JsonValueTypeName(iValueType), fSensitive ? JSON_SENSITIVE_MASK : convError.c_str());
                 return E_INVALIDARG;
             }
 

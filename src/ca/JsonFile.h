@@ -81,6 +81,15 @@ const int FLAG_CREATEBACKUP = 11;       // modifier: back the file up before its
 const int FLAG_RESTOREBACKUP = 12;      // modifier on authored rows: restore that backup on uninstall.
                                         // Alone, it marks a synthesized restore record in the deferred data.
 const int FLAG_RAWVALUE = 13;           // modifier: Formatted="no" - Value is taken literally, not MSI-formatted
+const int FLAG_SENSITIVE = 14;          // modifier: Sensitive="yes" - mask Value and before/after snapshots in logs
+
+const char* const JSON_SENSITIVE_MASK = "******";
+const wchar_t* const JSON_SENSITIVE_MASK_W = L"******";
+
+inline bool IsSensitiveFlags(__in int iFlags)
+{
+    return 0 != (iFlags & (1 << FLAG_SENSITIVE));
+}
 
 // Values of the WixJsonFile.ValueType column (JsonFile/@ValueType).
 enum eJsonValueType { jvtAuto = 0, jvtString = 1, jvtNumber = 2, jvtBoolean = 3, jvtNull = 4, jvtJson = 5, jvtDate = 6 };
@@ -158,8 +167,9 @@ void FreeJsonFileChangeList(
 );
 // Execution options, set from the JSONEXT_LOGLEVEL / JSONEXT_DRYRUN properties by the immediate
 // scheduler and carried to the deferred action at the head of its CustomActionData.
-const int JSON_OPTION_VERBOSE = 1;   // log the matched value before and after every operation
-const int JSON_OPTION_DRYRUN = 2;    // log what would be done, write nothing
+const int JSON_OPTION_VERBOSE = 1;       // log the matched value before and after every operation
+const int JSON_OPTION_DRYRUN = 2;        // log what would be done, write nothing
+const int JSON_OPTION_HAS_SENSITIVE = 4; // at least one scheduled record has FLAG_SENSITIVE
 
 // What one operation did, for the verbose log and the transform log (JSONEXT_TRANSFORMLOG).
 struct JSON_OPERATION_TRACE
@@ -199,14 +209,14 @@ std::wstring JsonBackupPath(__in_z LPCWSTR wzFile, __in_z_opt LPCWSTR wzSuffix);
 HRESULT BackupJsonFile(__in_z LPCWSTR wzFile, __in_z_opt LPCWSTR wzSuffix, __out_opt bool* pfCreated);
 // Copies the backup back over the file and removes the backup; S_FALSE when there is no backup.
 HRESULT RestoreJsonFileBackup(__in_z LPCWSTR wzFile, __in_z_opt LPCWSTR wzSuffix, __out_opt bool* pfRestored);
-HRESULT SetJsonPathValue(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, bool createValue, int iValueType = jvtAuto, __in_z_opt LPCWSTR wzCulture = NULL);
-HRESULT SetJsonPathObject(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue);
+HRESULT SetJsonPathValue(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, bool createValue, int iValueType = jvtAuto, __in_z_opt LPCWSTR wzCulture = NULL, bool fSensitive = false);
+HRESULT SetJsonPathObject(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, bool fSensitive = false);
 HRESULT DeleteJsonPath(__in_z LPCWSTR wzFile, const std::string& sElementPath);
-HRESULT AppendJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, int iValueType = jvtAuto, __in_z_opt LPCWSTR wzCulture = NULL);
-HRESULT InsertJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, int iIndex, int iValueType = jvtAuto, __in_z_opt LPCWSTR wzCulture = NULL);
-HRESULT RemoveJsonArrayElement(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, int iValueType = jvtAuto, __in_z_opt LPCWSTR wzCulture = NULL);
+HRESULT AppendJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, int iValueType = jvtAuto, __in_z_opt LPCWSTR wzCulture = NULL, bool fSensitive = false);
+HRESULT InsertJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, int iIndex, int iValueType = jvtAuto, __in_z_opt LPCWSTR wzCulture = NULL, bool fSensitive = false);
+HRESULT RemoveJsonArrayElement(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, int iValueType = jvtAuto, __in_z_opt LPCWSTR wzCulture = NULL, bool fSensitive = false);
 HRESULT DistinctJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath);
-HRESULT ValidateJsonSchema(__in_z LPCWSTR wzFile, __in_z LPCWSTR wzSchemaFile);
+HRESULT ValidateJsonSchema(__in_z LPCWSTR wzFile, __in_z LPCWSTR wzSchemaFile, bool fSensitive = false);
 
 std::string GetLastErrorAsString();
 HRESULT ReturnLastError(const std::string& action);

@@ -1,7 +1,7 @@
 #include "stdafx.h"
 #include "JsonFile.h"
 
-HRESULT SetJsonPathObject(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue) {
+HRESULT SetJsonPathObject(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, bool fSensitive) {
 
     try
     {
@@ -57,7 +57,7 @@ HRESULT SetJsonPathObject(__in_z LPCWSTR wzFile, const std::string& sElementPath
             }
             catch (const std::exception& e) {
                 WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - Failed to parse JSON value for path '%s' in file '%ls': %s", 
-                       sElementPath.c_str(), wzFile, e.what());
+                       sElementPath.c_str(), wzFile, fSensitive ? JSON_SENSITIVE_MASK : e.what());
                 return E_FAIL;
             }
 
