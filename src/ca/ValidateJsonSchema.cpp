@@ -75,7 +75,8 @@ HRESULT ValidateJsonSchema(__in_z LPCWSTR wzFile, __in_z LPCWSTR wzSchemaFile, b
             {
                 std::string where = msg.instance_location().string();
                 WcaLog(LOGMSG_STANDARD, "Schema violation at '%s' (%s): %s",
-                    where.empty() ? "/" : where.c_str(), msg.keyword().c_str(),
+                    fSensitive ? JSON_SENSITIVE_MASK : (where.empty() ? "/" : where.c_str()),
+                    msg.keyword().c_str(),
                     fSensitive ? JSON_SENSITIVE_MASK : msg.message().c_str());
             }
             return jsonschema::walk_result::advance;

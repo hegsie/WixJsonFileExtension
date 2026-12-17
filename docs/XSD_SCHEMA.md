@@ -148,14 +148,17 @@ Groups multiple related JSON operations:
 - ✅ Value attribute contextual help
 - ✅ Sequence default value indication
 - ✅ OnlyIfExists yes/no enumeration
+- ✅ Sensitive yes/no enumeration for masking secrets in logs
 
 ### AppSettings
 - ✅ Key attribute with dot-notation explanation
 - ✅ CreateIfMissing yes/no enumeration
+- ✅ Sensitive yes/no enumeration for masking secrets in logs
 - ✅ Automatic JSONPath conversion documentation
 
 ### ConnectionString
 - ✅ Security warning in Value attribute tooltip
+- ✅ Sensitive yes/no enumeration for masking secrets in logs
 - ✅ Name attribute with examples
 - ✅ Automatic ConnectionStrings section documentation
 

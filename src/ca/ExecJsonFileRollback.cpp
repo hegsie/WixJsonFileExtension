@@ -28,7 +28,8 @@ extern "C" UINT WINAPI ExecJsonFileRollback(
     hr = WcaGetProperty(L"CustomActionData", &pwzCustomActionData);
     ExitOnFailure(hr, "failed to get CustomActionData");
 
-    WcaLog(LOGMSG_TRACEONLY, "CustomActionData: %ls", pwzCustomActionData);
+    WcaLog(LOGMSG_TRACEONLY, "CustomActionData: <redacted> (%u chars)",
+        pwzCustomActionData ? static_cast<unsigned int>(::wcslen(pwzCustomActionData)) : 0u);
 
     pwz = pwzCustomActionData;
 

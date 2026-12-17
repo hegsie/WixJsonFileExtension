@@ -118,7 +118,8 @@ extern "C" UINT WINAPI ExecJsonFile(
             // Synthesized by the uninstall scheduler: put the backup back before anything else
             // touches the file. No backup is not an error - the file was never modified, or it
             // was already restored.
-            trace.before = DescribeJsonAtPath(sczFile, "$", false);
+            const bool fSensitiveRestore = IsSensitiveFlags(iFlags);
+            trace.before = fSensitiveRestore ? std::string(JSON_SENSITIVE_MASK) : DescribeJsonAtPath(sczFile, "$", false);
             if (iOptions & JSON_OPTION_DRYRUN)
             {
                 WcaLog(LOGMSG_STANDARD, "WixJsonFile: DRY RUN - would restore '%ls' from '%ls'", sczFile, JsonBackupPath(sczFile, sczBackupSuffix).c_str());
@@ -130,7 +131,7 @@ extern "C" UINT WINAPI ExecJsonFile(
                 bool fRestored = false;
                 hr = RestoreJsonFileBackup(sczFile, sczBackupSuffix, &fRestored);
                 trace.outcome = FAILED(hr) ? "failed" : (fRestored ? "applied" : "skipped");
-                trace.after = DescribeJsonAtPath(sczFile, "$", false);
+                trace.after = fSensitiveRestore ? std::string(JSON_SENSITIVE_MASK) : DescribeJsonAtPath(sczFile, "$", false);
             }
         }
         else

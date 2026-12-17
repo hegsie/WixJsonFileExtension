@@ -793,6 +793,7 @@ The first command applies nothing and writes one JSON record per operation, with
 ```
 jsoncli readValue appsettings.json $.ConnectionStrings.Default
 jsoncli setValue appsettings.json $.Logging.LogLevel.Default Warning --dry-run
+jsoncli setValue appsettings.json $.Authentication.ApiKey MySecret --sensitive
 ```
 `tools\jsoncli.exe` from the NuGet package runs the custom action's transform code directly against a file.
 

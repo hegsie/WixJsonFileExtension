@@ -245,8 +245,19 @@ const char* JsonValueTypeName(int iValueType);
 // MSI formats: "[10]" there is a reference to (empty) record field 10 and vanishes from the log,
 // and the "[\[]" escape does not survive either. Passing the text as field 1 of a "[1]" template
 // inserts it untouched. Outside an MSI session (unit tests, jsoncli) there is nothing to log to.
+// Optional test hook so unit tests can inspect JsonLogRaw output without an active MSI session.
+inline std::vector<std::string>*& JsonLogRawSink()
+{
+    static std::vector<std::string>* pSink = NULL;
+    return pSink;
+}
+
 inline void JsonLogRaw(const std::string& text)
 {
+    if (auto* pSink = JsonLogRawSink())
+    {
+        pSink->push_back(text);
+    }
     if (!WcaIsInitialized())
     {
         return;

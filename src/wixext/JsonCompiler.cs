@@ -302,6 +302,11 @@ namespace Hegsie.Wix.JsonExtension
 				}
 			}
 
+			if ((flags & (int)JsonFlags.Sensitive) != 0 && action == (int)JsonAction.ReadValue)
+			{
+				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "Sensitive", "Action"));
+			}
+
 			if (createBackup)
 			{
 				flags |= (int)JsonFlags.CreateBackup;
@@ -410,24 +415,20 @@ namespace Hegsie.Wix.JsonExtension
 		}
 
 		/// <summary>
-		/// Parses a yes/no attribute, reporting anything else as an illegal value (which reads as the default).
+		/// Parses a yes/no attribute (accepting yes/no/true/false per wxs:YesNoTypeUnion),
+		/// reporting anything else as an illegal value (which reads as the default).
 		/// </summary>
 		private bool ParseYesNo(XElement node, SourceLineNumber sourceLineNumbers, XAttribute attribute, string attributeName, bool defaultYes = false)
 		{
-			string value = ParseHelper.GetAttributeValue(sourceLineNumbers, attribute);
-			if (value.Equals("yes", System.StringComparison.OrdinalIgnoreCase))
+			switch (ParseHelper.GetAttributeYesNoValue(sourceLineNumbers, attribute))
 			{
-				return true;
+				case YesNoType.Yes:
+					return true;
+				case YesNoType.No:
+					return false;
+				default:
+					return defaultYes;
 			}
-			if (value.Equals("no", System.StringComparison.OrdinalIgnoreCase))
-			{
-				return false;
-			}
-			if (!string.IsNullOrEmpty(value))
-			{
-				Messaging.Write(ErrorMessages.IllegalAttributeValue(sourceLineNumbers, node.Name.ToString(), attributeName, value, "yes", "no"));
-			}
-			return defaultYes;
 		}
 
 		/// <summary>

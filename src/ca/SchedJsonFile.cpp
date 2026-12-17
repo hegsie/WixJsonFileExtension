@@ -55,6 +55,7 @@ static UINT SchedJsonFileCore(
     // LExit is in their scope, so no ExitOnFailure may precede their initialization.
     std::set<std::wstring> capturedFiles;
     std::map<std::wstring, std::wstring> backupFiles;
+    std::set<std::wstring> sensitiveFiles;
 
     PMSIHANDLE hView = NULL;
     PMSIHANDLE hRec = NULL;
@@ -127,16 +128,33 @@ static UINT SchedJsonFileCore(
 
     WcaLog(LOGMSG_VERBOSE, "Finished reading WixJsonFile table (%s phase)", jpUninstall == phase ? "uninstall" : "install");
 
-    // Mark the CustomActionData header when any scheduled write row is sensitive so ExecJsonFile
-    // suppresses raw CustomActionData trace logging.
+    // Track files that have any sensitive write row (in any phase) so RestoreOnUninstall records
+    // also mask whole-file before/after snapshots in the transform log.
     for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
     {
         std::bitset<32> flags(pxfc->iJsonFlags);
-        if (flags.test(FLAG_SENSITIVE) && !flags.test(FLAG_READVALUE) &&
-            JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
+        if (flags.test(FLAG_SENSITIVE) && !flags.test(FLAG_READVALUE))
         {
-            iOptions |= JSON_OPTION_HAS_SENSITIVE;
-            break;
+            sensitiveFiles.insert(pxfc->wzFile);
+            if (JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
+            {
+                iOptions |= JSON_OPTION_HAS_SENSITIVE;
+            }
+        }
+    }
+
+    if (jpUninstall == phase && !(iOptions & JSON_OPTION_HAS_SENSITIVE))
+    {
+        for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
+        {
+            std::bitset<32> flags(pxfc->iJsonFlags);
+            if (flags.test(FLAG_RESTOREBACKUP) &&
+                JsonRowRunsInPhase(TIMING_UNINSTALL, pxfc->isInstalled, pxfc->isAction, jpUninstall) &&
+                sensitiveFiles.count(pxfc->wzFile))
+            {
+                iOptions |= JSON_OPTION_HAS_SENSITIVE;
+                break;
+            }
         }
     }
 
@@ -177,7 +195,8 @@ static UINT SchedJsonFileCore(
                 fScheduledRollback = TRUE;
             }
 
-            hr = WcaWriteIntegerToCaData(1 << FLAG_RESTOREBACKUP, &pwzCustomActionData);
+            int iRestoreFlags = (1 << FLAG_RESTOREBACKUP) | (sensitiveFiles.count(pxfc->wzFile) ? (1 << FLAG_SENSITIVE) : 0);
+            hr = WcaWriteIntegerToCaData(iRestoreFlags, &pwzCustomActionData);
             ExitOnFailure(hr, "failed to write restore flags to custom action data")
             hr = WcaWriteStringToCaData(pxfc->wzFile, &pwzCustomActionData);
             ExitOnFailure(hr, "failed to write restore file to custom action data")

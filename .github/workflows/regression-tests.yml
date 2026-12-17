@@ -223,10 +223,14 @@ jobs:
         Check ($content -match "JSONEXT_DRYRUN is set") "scheduler reported dry-run mode"
         Check ($content -match "DRY RUN - would apply setValue") "deferred action logged the operations it would apply"
         Check (-not ($content -match "Action start [\d:]+: WixExecJsonFileRollback_X64\.")) "no rollback action was scheduled for a dry run"
+        Check (-not ($content -match "SuperSecretApiKey_987654321") -and -not ($content -match "InitialSecret_111")) "dry-run install log does not contain Sensitive=yes secret values"
+        Check ($content -match "DRY RUN - would apply setValue to '\$\.Sensitive\.ApiKey'.*with value '\*\*\*\*\*\*'") "dry-run install log masks Sensitive=yes value as ******"
 
         Check (Test-Path $tlog) "transform log was written during the dry run"
         if (Test-Path $tlog) {
-          $entries = @(Get-Content -Path $tlog -Raw -Encoding UTF8 | ConvertFrom-Json)
+          $tlogRaw = Get-Content -Path $tlog -Raw -Encoding UTF8
+          Check (-not ($tlogRaw -match "SuperSecretApiKey_987654321") -and -not ($tlogRaw -match "InitialSecret_111")) "dry-run transform log does not contain Sensitive=yes secret values"
+          $entries = @($tlogRaw | ConvertFrom-Json)
           Check ($entries.Count -gt 10) "transform log has one entry per scheduled operation ($($entries.Count))"
           Check ((@($entries | Where-Object { $_.outcome -ne 'dry-run' })).Count -eq 0) "every transform log entry has outcome dry-run"
           Check ((@($entries | Where-Object { $_.PSObject.Properties.Name -contains 'after' })).Count -eq 0) "no entry carries an 'after' snapshot"
@@ -238,6 +242,8 @@ jobs:
         $p = Start-Process -FilePath "msiexec.exe" -ArgumentList "/x `"$msi`" /qn /norestart /l*v `"$ulog`" JSONEXT_DRYRUN=1 JSONEXT_TRANSFORMLOG=$tlog" -Wait -PassThru
         Write-Host "dry-run uninstall exit code: $($p.ExitCode)"
         Check ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010) "dry-run uninstall succeeded (exit $($p.ExitCode))"
+        $ucontent = Get-Content -Path $ulog -Raw
+        Check (-not ($ucontent -match "SuperSecretApiKey_987654321") -and -not ($ucontent -match "InitialSecret_111")) "dry-run uninstall log does not contain Sensitive=yes secret values"
         $lc = Get-Content -Path "C:\JsonRegression\lifecycle.json" -Raw -Encoding UTF8 | ConvertFrom-Json
         Check ($lc.lifecycle.installed -eq $false -and $lc.lifecycle.phase -eq 'none') "lifecycle.json is untouched by a dry-run uninstall"
         $entries = @(Get-Content -Path $tlog -Raw -Encoding UTF8 | ConvertFrom-Json)
@@ -478,14 +484,18 @@ jobs:
         Check ((@($entries | Where-Object { $_.phase -ne 'install' })).Count -eq 0) "all entries are from the install phase"
 
         # Sensitive="yes" (issue #63): neither secret value may appear in the verbose MSI log or
-        # the transform log, and the transform log entry must show ****** for value/before/after.
+        # the transform log, and the transform log entries must show ****** for value/before/after.
         Check (-not ($content -match "SuperSecretApiKey_987654321")) "verbose MSI install log does not contain the Sensitive=yes secret value"
         Check (-not ($content -match "InitialSecret_111")) "verbose MSI install log does not contain the previous Sensitive=yes secret value"
         Check ($content -match "with value '\*\*\*\*\*\*'") "setValue logged ****** for Sensitive=yes"
+        Check ($content -match "setValue '\$\.Sensitive\.ApiKey'.*- before: \*\*\*\*\*\*") "verbose MSI log masks before snapshot for $.Sensitive.ApiKey"
+        Check ($content -match "setValue '\$\.Sensitive\.ApiKey'.*- after: \*\*\*\*\*\*") "verbose MSI log masks after snapshot for $.Sensitive.ApiKey"
         $tlogRaw = Get-Content -Path $tlog -Raw -Encoding UTF8
         Check (-not ($tlogRaw -match "SuperSecretApiKey_987654321") -and -not ($tlogRaw -match "InitialSecret_111")) "transform log does not contain Sensitive=yes secret values"
+        $sensCreate = $entries | Where-Object { $_.elementPath -eq '/Sensitive/ApiKey' -and $_.action -eq 'createJsonPointerValue' } | Select-Object -First 1
+        Check ($null -ne $sensCreate -and $sensCreate.value -eq '******' -and $sensCreate.before -eq '******' -and $sensCreate.after -eq '******') "transform log entry for Sensitive=yes createJsonPointerValue masks value, before and after as ******"
         $sens = $entries | Where-Object { $_.elementPath -eq '$.Sensitive.ApiKey' -and $_.action -eq 'setValue' } | Select-Object -First 1
-        Check ($null -ne $sens -and $sens.value -eq '******' -and $sens.before -eq '******' -and $sens.after -eq '******') "transform log entry for Sensitive=yes masks value, before and after as ******"
+        Check ($null -ne $sens -and $sens.value -eq '******' -and $sens.before -eq '******' -and $sens.after -eq '******') "transform log entry for Sensitive=yes setValue masks value, before and after as ******"
 
         if ($script:failed) { Write-Host "`nDiagnostics assertions FAILED"; exit 1 }
         Write-Host "`n✓ Diagnostics assertions passed"
@@ -708,6 +718,9 @@ jobs:
         $sched = [regex]::Match($content, "Action start [\d:]+: WixSchedJsonFileUninstall_X64\.")
         $remove = [regex]::Match($content, "Action start [\d:]+: RemoveFiles\.")
         Check ($sched.Success -and $remove.Success -and $sched.Index -lt $remove.Index) "WixSchedJsonFileUninstall is sequenced before RemoveFiles"
+        Check (-not ($content -match "SuperSecretApiKey_987654321") -and -not ($content -match "InitialSecret_111")) "uninstall log does not contain Sensitive=yes secret values"
+        $postUninstallTlog = Get-Content -Path "C:\JsonRegression\transform.json" -Raw -Encoding UTF8
+        Check (-not ($postUninstallTlog -match "SuperSecretApiKey_987654321") -and -not ($postUninstallTlog -match "InitialSecret_111")) "post-uninstall transform log does not contain Sensitive=yes secret values"
         Check ($content -match "Configuring JSON file: [^\r\n]*appsettings\.json") "On=uninstall row edited the installed appsettings.json during uninstall"
         $appPath = Join-Path (Join-Path $env:ProgramFiles "TestJsonConfigInstaller") "appsettings.json"
         Check (-not (Test-Path $appPath)) "installed appsettings.json was removed by the uninstall"

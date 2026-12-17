@@ -672,8 +672,12 @@ static void Test_Sensitive_MasksTraceAndWritesUnmaskedValue()
 {
     auto path = WriteTempJson(R"({"Authentication":{"ApiKey":"old-secret-key"}})");
     JSON_OPERATION_TRACE trace;
+    std::vector<std::string> capturedLogs;
+    JsonLogRawSink() = &capturedLogs;
     int flags = FlagFor(FLAG_SETVALUE) | FlagFor(FLAG_SENSITIVE);
-    CHECK_HR(UpdateJsonFile(path.c_str(), L"$.Authentication.ApiKey", L"new-secret-key", flags, -1, L"", JSON_OPTION_VERBOSE, &trace));
+    HRESULT hr = UpdateJsonFile(path.c_str(), L"$.Authentication.ApiKey", L"new-secret-key", flags, -1, L"", JSON_OPTION_VERBOSE, &trace);
+    JsonLogRawSink() = NULL;
+    CHECK_HR(hr);
 
     // The JSON file must receive the real, unmasked value.
     auto j = ReadJson(path);
@@ -685,6 +689,16 @@ static void Test_Sensitive_MasksTraceAndWritesUnmaskedValue()
     CHECK(trace.outcome == "applied");
     CHECK(IsSensitiveFlags(flags));
     CHECK(!IsSensitiveFlags(FlagFor(FLAG_SETVALUE)));
+
+    // Captured verbose log lines must mask both old and new secrets and never contain them.
+    CHECK(capturedLogs.size() == 2);
+    CHECK(capturedLogs[0].find("before: ******") != std::string::npos);
+    CHECK(capturedLogs[1].find("after: ******") != std::string::npos);
+    for (const auto& line : capturedLogs)
+    {
+        CHECK(line.find("old-secret-key") == std::string::npos);
+        CHECK(line.find("new-secret-key") == std::string::npos);
+    }
     RemoveFile(path);
 }
 
@@ -712,8 +726,12 @@ static void Test_Sensitive_WorksAcrossActions()
     CHECK_HR(UpdateJsonFile(path.c_str(), L"/created/secret", L"created-secret", FlagFor(FLAG_CREATEVALUE) | FlagFor(FLAG_SENSITIVE), -1, L"", 0, &trace));
     CHECK(trace.before == JSON_SENSITIVE_MASK && trace.after == JSON_SENSITIVE_MASK);
 
-    // appendArray
+    // appendArray, insertArray, removeArrayElement
     CHECK_HR(UpdateJsonFile(path.c_str(), L"$.tokens", L"appended-token", FlagFor(FLAG_APPENDARRAY) | FlagFor(FLAG_SENSITIVE), -1, L"", 0, &trace));
+    CHECK(trace.before == JSON_SENSITIVE_MASK && trace.after == JSON_SENSITIVE_MASK);
+    CHECK_HR(UpdateJsonFile(path.c_str(), L"$.tokens", L"inserted-token", FlagFor(FLAG_INSERTARRAY) | FlagFor(FLAG_SENSITIVE), 0, L"", 0, &trace));
+    CHECK(trace.before == JSON_SENSITIVE_MASK && trace.after == JSON_SENSITIVE_MASK);
+    CHECK_HR(UpdateJsonFile(path.c_str(), L"$.tokens", L"old-token", FlagFor(FLAG_REMOVEARRAYELEMENT) | FlagFor(FLAG_SENSITIVE), -1, L"", 0, &trace));
     CHECK(trace.before == JSON_SENSITIVE_MASK && trace.after == JSON_SENSITIVE_MASK);
 
     // replaceJsonValue
@@ -727,7 +745,7 @@ static void Test_Sensitive_WorksAcrossActions()
 
     auto j = ReadJson(path);
     CHECK(j["created"]["secret"].as<std::string>() == "created-secret");
-    CHECK(j["tokens"].size() == 2 && j["tokens"][1].as<std::string>() == "appended-token");
+    CHECK(j["tokens"].size() == 2 && j["tokens"][0].as<std::string>() == "inserted-token" && j["tokens"][1].as<std::string>() == "appended-token");
     CHECK(j["obj"]["secret"].as<std::string>() == "s2");
     RemoveFile(path);
 }
@@ -740,11 +758,11 @@ static void Test_Sensitive_MasksErrorAndValidationPaths()
 
     // SetJsonPathValue conversion failure
     CHECK(UpdateJsonFile(path.c_str(), L"$.secret", L"bad-secret-num", FlagFor(FLAG_SETVALUE) | FlagFor(FLAG_SENSITIVE), -1, L"", 0, &trace, jvtNumber) == E_INVALIDARG);
-    CHECK(trace.outcome == "failed");
+    CHECK(trace.outcome == "failed" && trace.before == JSON_SENSITIVE_MASK && trace.after == JSON_SENSITIVE_MASK);
 
     // SetJsonPathObject invalid JSON failure
     CHECK(FAILED(UpdateJsonFile(path.c_str(), L"$.obj", L"{invalid-secret-json", FlagFor(FLAG_REPLACEJSONVALUE) | FlagFor(FLAG_SENSITIVE), -1, L"", 0, &trace)));
-    CHECK(trace.outcome == "failed");
+    CHECK(trace.outcome == "failed" && trace.before == JSON_SENSITIVE_MASK && trace.after == JSON_SENSITIVE_MASK);
 
     // Array actions conversion failures (append, insert, remove)
     CHECK(UpdateJsonFile(path.c_str(), L"$.tokens", L"bad-append-secret", FlagFor(FLAG_APPENDARRAY) | FlagFor(FLAG_SENSITIVE), -1, L"", 0, &trace, jvtNumber) == E_INVALIDARG);
@@ -753,7 +771,7 @@ static void Test_Sensitive_MasksErrorAndValidationPaths()
 
     // Schema validation failure with Sensitive flag
     CHECK(FAILED(UpdateJsonFile(path.c_str(), L"$.secret", L"still-not-an-integer-secret", FlagFor(FLAG_SETVALUE) | FlagFor(FLAG_VALIDATESCHEMA) | FlagFor(FLAG_SENSITIVE), -1, schemaPath.c_str(), 0, &trace)));
-    CHECK(trace.outcome == "failed");
+    CHECK(trace.outcome == "failed" && trace.before == JSON_SENSITIVE_MASK && trace.after == JSON_SENSITIVE_MASK);
 
     RemoveFile(path);
     RemoveFile(schemaPath);

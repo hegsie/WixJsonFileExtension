@@ -188,6 +188,11 @@ int wmain(int argc, wchar_t* argv[])
 
     if (action == L"readValue")
     {
+        if (sensitive)
+        {
+            std::fwprintf(stderr, L"--sensitive is not supported with readValue (readValue writes the matched value to stdout)\n");
+            return 2;
+        }
         return ReadValue(file, elementPath, defaultValue, quiet);
     }
 
