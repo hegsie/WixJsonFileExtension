@@ -797,6 +797,21 @@ jsoncli setValue appsettings.json $.Authentication.ApiKey MySecret --sensitive
 ```
 `tools\jsoncli.exe` from the NuGet package runs the custom action's transform code directly against a file.
 
+### Mask Sensitive Values in MSI Logs
+Add `Sensitive="yes"` on `JsonFile`, `AppSettings`, or `ConnectionString` to mask the value and before/after snapshots as `******` in MSI logs (including verbose and dry-run logs) and `JSONEXT_TRANSFORMLOG`, while still writing the unmasked secret to the JSON file. When the value comes from an MSI property, also include that property in `MsiHiddenProperties`:
+
+```xml
+<Property Id="API_KEY" Hidden="yes" />
+<Property Id="MsiHiddenProperties" Value="API_KEY" />
+
+<Json:JsonFile Id="SetApiKey"
+               File="[#AppSettings]"
+               ElementPath="$.Authentication.ApiKey"
+               Value="[API_KEY]"
+               Action="setValue"
+               Sensitive="yes" />
+```
+
 ### Search for JSON Operations
 Look for these patterns in the log:
 - `ExecJsonFile` - Custom action execution
