@@ -225,7 +225,10 @@ static UINT SchedJsonFileCore(
         for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
         {
             std::bitset<32> flags(pxfc->iJsonFlags);
-            if (activeRows.count(pxfc) && flags.test(FLAG_RESTOREBACKUP) &&
+            // Do not gate RestoreOnUninstall by activeRows: install-time Condition properties
+            // (e.g. ENV=prod, NOT Installed) are often false at uninstall, and RestoreJsonFileBackup
+            // safely returns S_FALSE when no backup was created.
+            if (flags.test(FLAG_RESTOREBACKUP) &&
                 JsonRowRunsInPhase(TIMING_UNINSTALL, pxfc->isInstalled, pxfc->isAction, jpUninstall) &&
                 sensitiveFiles.count(pxfc->pwzFile))
             {
@@ -246,14 +249,14 @@ static UINT SchedJsonFileCore(
     // Uninstall phase, first: RestoreOnUninstall. Every file that any row of a component being
     // uninstalled asks to restore gets one synthesized "restore" record, ahead of all other records,
     // so the file is back to its pre-product state before any On="uninstall" modifications of it
-    // run. The restore is independent of the rows' own On timing.
+    // run. The restore is independent of the rows' own On timing and install-time Condition.
     if (jpUninstall == phase)
     {
         std::set<std::wstring> restoreFiles;
         for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
         {
             std::bitset<32> flags(pxfc->iJsonFlags);
-            if (!activeRows.count(pxfc) || !flags.test(FLAG_RESTOREBACKUP) || !JsonRowRunsInPhase(TIMING_UNINSTALL, pxfc->isInstalled, pxfc->isAction, jpUninstall))
+            if (!flags.test(FLAG_RESTOREBACKUP) || !JsonRowRunsInPhase(TIMING_UNINSTALL, pxfc->isInstalled, pxfc->isAction, jpUninstall))
             {
                 continue;
             }

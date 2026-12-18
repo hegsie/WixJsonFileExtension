@@ -103,8 +103,11 @@ extern "C" UINT WINAPI ReadValueJsonFile(
                                 WcaLog(LOGMSG_STANDARD, "Found %d results for %s", static_cast<int>(result.size()), elementPath.c_str());
 
                                 // json_query returns an array of matches; use the first match.
+                                // Return strings unquoted (for MSI property consumers) and serialize
+                                // objects, arrays, numbers, booleans, and null as JSON text so
+                                // subtrees round-trip cleanly into mergeJson (e.g. PreserveSettings).
                                 json match = (result.is_array() && !result.empty()) ? result.at(0) : result;
-                                std::string valueUtf8 = match.as<std::string>();
+                                std::string valueUtf8 = match.is_string() ? match.as<std::string>() : match.to_string();
 
                                 // jsoncons stores strings as UTF-8; convert back to UTF-16 so the MSI
                                 // property preserves non-ASCII characters (CA2W would assume ANSI).

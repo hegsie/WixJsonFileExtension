@@ -363,7 +363,8 @@ namespace Hegsie.Wix.JsonExtension
 				{
 					createFile = transactionDefaults.CreateFile.Value;
 				}
-				if (!createIfMissing.HasValue && transactionDefaults.CreateIfMissing.HasValue)
+				if (!createIfMissing.HasValue && transactionDefaults.CreateIfMissing.HasValue &&
+					action == (int)JsonAction.SetValue)
 				{
 					createIfMissing = transactionDefaults.CreateIfMissing.Value;
 				}
@@ -1650,18 +1651,34 @@ namespace Hegsie.Wix.JsonExtension
 
 			if (string.IsNullOrEmpty(property))
 			{
-				property = "WIXJSON_PRESERVE_" + Regex.Replace(id.Id.ToUpperInvariant(), @"[^A-Z0-9_]", "_");
+				string sanitized = Regex.Replace(id.Id.ToUpperInvariant(), @"[^A-Z0-9_]", "_");
+				bool hasReplacedChars = Regex.IsMatch(id.Id, @"[^A-Za-z0-9_]");
+				if (hasReplacedChars)
+				{
+					uint hash = 2166136261u;
+					foreach (char c in id.Id)
+					{
+						hash ^= c;
+						hash *= 16777619u;
+					}
+					property = $"WIXJSON_PRESERVE_{sanitized}_{hash:X8}";
+				}
+				else
+				{
+					property = "WIXJSON_PRESERVE_" + sanitized;
+				}
 			}
 			else if (property != property.ToUpperInvariant())
 			{
 				Messaging.Write(WarningMessages.PropertyNameShouldBeUppercase(sourceLineNumbers, node.Name.ToString(), property));
 			}
 
-			string resolvedCondition = !string.IsNullOrEmpty(condition)
+			string effectiveCondition = !string.IsNullOrEmpty(condition)
 				? condition
-				: (!string.IsNullOrEmpty(transactionDefaults?.Condition)
-					? $"({transactionDefaults.Condition}) AND {property}"
-					: property);
+				: transactionDefaults?.Condition;
+			string resolvedCondition = !string.IsNullOrEmpty(effectiveCondition)
+				? $"({effectiveCondition}) AND {property}"
+				: property;
 
 			bool resolvedSensitive = sensitive ?? transactionDefaults?.Sensitive ?? false;
 			int resolvedSequence = ResolveSequence(sequence, sequenceOverride);
@@ -1712,7 +1729,7 @@ namespace Hegsie.Wix.JsonExtension
 
 			var restoreId = new Identifier(AccessModifier.Section, id.Id + "_Restore");
 			FinalizeCompositeSymbol(node, sourceLineNumbers, restoreId, file, elementPath, "[" + property + "]",
-				(int)JsonFlags.MergeJson, componentId, sequence, sequenceOverride, sensitive, false, restoreDefaults, section);
+				(int)JsonFlags.MergeJson, componentId, resolvedSequence, null, sensitive, true, restoreDefaults, section);
 		}
 	}
 

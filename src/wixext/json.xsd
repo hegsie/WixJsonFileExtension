@@ -467,6 +467,13 @@
             </xs:documentation>
           </xs:annotation>
         </xs:element>
+        <xs:element ref="PreserveSettings">
+          <xs:annotation>
+            <xs:documentation>
+              A PreserveSettings composite that snapshots an existing JSON subtree before install and merges it back afterward.
+            </xs:documentation>
+          </xs:annotation>
+        </xs:element>
         <xs:any namespace="##other" processContents="lax">
           <xs:annotation>
             <xs:documentation>
@@ -639,8 +646,8 @@
       <xs:attribute name="Key" type="xs:string" use="required">
         <xs:annotation>
           <xs:documentation>
-            The configuration key path in dot notation (e.g., "ApplicationSettings.Environment" maps to $.ApplicationSettings.Environment in the JSON).
-            This will be converted to the appropriate JSONPath expression.
+            The configuration key path in dot notation (e.g., "ApplicationSettings.Environment").
+            With CreateIfMissing="yes" (default), this is converted to a JSON Pointer (/ApplicationSettings/Environment) using createJsonPointerValue; with CreateIfMissing="no", it is converted to a JSONPath expression ($.ApplicationSettings.Environment).
           </xs:documentation>
         </xs:annotation>
       </xs:attribute>

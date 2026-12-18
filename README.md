@@ -272,7 +272,7 @@ Simplified syntax for .NET application settings:
 ```
 
 **Attributes:**
-- `Key` - Dot-notation path (automatically converted to JSONPath)
+- `Key` - Dot-notation path (converted to a JSON Pointer such as `/ApplicationSettings/Environment` with `createJsonPointerValue` when `CreateIfMissing="yes"`, or to a JSONPath expression when `CreateIfMissing="no"`)
 - `Value` - The value to set
 - `CreateIfMissing` - (Optional) Create nested path if it doesn't exist (default: yes). When `yes`, the setting is written with the `createJsonPointerValue` action so missing keys (including intermediate objects) are created. When `no`, the setting is only updated if the key already exists; missing keys are skipped without failing the install
 
@@ -474,6 +474,8 @@ The `JsonFile` element supports the following actions:
 | `insertArray` | Inserts a value at a specific index in an array | JSONPath | Adding items at specific positions in arrays |
 | `removeArrayElement` | Removes element(s) from an array by value or path | JSONPath | Removing specific items from configuration arrays |
 | `distinctValues` | Removes duplicate values from an array | JSONPath | Ensuring unique values in configuration arrays |
+| `mergeJson` | Deep-merges an inline RFC 7396 JSON Merge Patch object (`Value`) into the target at `ElementPath` (`null` deletes a key; untouched siblings are preserved) | JSONPath or JSONPointer | Preserving user settings or applying partial object overlays |
+| `mergeFile` | Deep-merges a JSON overlay file (path in `Value`) into the target at `ElementPath` using RFC 7396 JSON Merge Patch semantics | JSONPath or JSONPointer | Applying environment-specific JSON overlay files |
 
 ### JsonFile Element Attributes
 
@@ -483,14 +485,14 @@ The `JsonFile` element supports the following actions:
 | `File` | Yes | Path to the JSON file to modify. Can use file references like `[#FileId]` or formatted paths like `[INSTALLFOLDER]config.json` |
 | `ElementPath` | Yes | JSONPath or JSONPointer expression to locate the element(s) to modify |
 | `Action` | No | The action to perform (see Available Actions table). Defaults to `setValue` |
-| `Value` | Conditional | The value to set. Required for `setValue`, `replaceJsonValue`, `createJsonPointerValue`, `appendArray`, and `insertArray` actions. For `removeArrayElement`, `Value` is optional: if omitted, elements matched by the JSONPath expression are removed; if provided, all array elements matching that value are removed. Can be a simple value, property reference like `[PROPERTY_NAME]`, or JSON-formatted string. See "Value typing" below for how values are converted to JSON types |
+| `Value` | Conditional | The value to set. Required for `setValue`, `replaceJsonValue`, `createJsonPointerValue`, `appendArray`, `insertArray`, `mergeJson`, and `mergeFile` actions. For `removeArrayElement`, `Value` is optional: if omitted, elements matched by the JSONPath expression are removed; if provided, all array elements matching that value are removed. Can be a simple value, property reference like `[PROPERTY_NAME]`, or JSON-formatted string. See "Value typing" below for how values are converted to JSON types |
 | `ValueType` | No | How `Value` is converted to JSON: `auto` (default), `string`, `number`, `boolean`, `null`, `json` or `date`. See [Value Typing](#value-typing) |
 | `Culture` | No | Culture name (e.g. `de-DE`, `en-GB`) whose conventions `ValueType="number"` and `ValueType="date"` are parsed with. Without it the invariant culture applies |
 | `Formatted` | No | Whether `Value` is a Windows Installer formatted string (`[PROPERTY]` and `[%ENV]` expansion, `[\[]` escapes). `no` takes it literally, which is how to author a value containing square brackets such as a JSON array. Default is `yes` |
 | `DefaultValue` | No | Default value to use if the value cannot be read - the path doesn't exist, the file doesn't exist, or the file cannot be parsed (used with `readValue`) |
 | `Property` | Conditional | Windows Installer property to store the read value. Required for `readValue` action |
 | `On` | No | When the modification runs: `install` (default) while the component is being installed or repaired, `uninstall` while it is being uninstalled, or `both`. The same `Action` and `Value` apply at each time; see [Install and Uninstall Timing](#install-and-uninstall-timing) |
-| `Sequence` | No | Order in which modifications are applied. Lower numbers execute first. When omitted, elements are automatically assigned increasing sequence numbers in authoring order, so operations on the same file execute deterministically in the order they appear in your source. Use this to ensure JSON changes happen before services start or in a specific order. All JSON modifications run after `InstallFiles` and before `StartServices` in the standard InstallExecuteSequence |
+| `Sequence` | No | Order in which modifications are applied. Lower numbers execute first. When omitted, elements are automatically assigned increasing sequence numbers in authoring order, so operations on the same file execute deterministically in the order they appear in your source. Use this to ensure JSON changes happen before services start or in a specific order. Deferred write modifications run after `InstallFiles` and before `StartServices`, while immediate `readValue` operations (including `<PreserveSettings>` snapshots) run after `CostFinalize` (before `InstallFiles`) |
 | `Index` | No | For `insertArray` action: specifies the index at which to insert. Use -1 or omit to append to end |
 | `SchemaFile` | No | Path to a JSON schema file for validation. The JSON file will be validated against this schema after modifications |
 | `CreateBackup` | No | When `yes`, the file is copied to `<File><BackupSuffix>` before the first modification the extension makes to it in a transaction, unless that backup already exists. See [Backups and Restore on Uninstall](#backups-and-restore-on-uninstall). Default is `no` |
@@ -500,10 +502,9 @@ The `JsonFile` element supports the following actions:
 | `OnlyIfNotExists` | No | When set to `yes`, the action is only performed if the ElementPath does not already exist in the JSON file. If the path already exists, the operation is skipped and the install continues. Useful for seeding default values during upgrades or repairs without overwriting user-customized settings. Mutually exclusive with `OnlyIfExists="yes"` and not supported on `Action="readValue"`. Default is `no` |
 | `AllowComments` | No | When set to `yes`, accepts `//` line comments, `/* */` block comments, and trailing commas (JSONC) when parsing the target file (and overlay file for `mergeFile`). Comments are stripped when writing back to disk. Default is `no` |
 | `CreateFile` | No | When set to `yes`, initializes a missing target JSON file (creating parent directories as needed) with `{}` (or `[]` for root array actions) before applying the operation, and deletes the file on MSI rollback. Not supported on `Action="readValue"`. Default is `no` |
-| `CreateIfMissing` | No | When set to `yes` on `Action="setValue"`, creates missing intermediate objects for deterministic JSONPath expressions (e.g. `$.a.b.c` or `$['a.b']['c']`) instead of failing with path not found. Default is `no` |
+| `CreateIfMissing` | No | When set to `yes` on `Action="setValue"`, creates missing intermediate objects and arrays for deterministic JSONPath expressions (e.g. `$.a.b.c`, `$['a.b']['c']`, `$.items[0].name`) instead of failing with path not found. Mutually exclusive with `OnlyIfExists="yes"`. Default is `no` |
 | `Condition` | No | Optional Windows Installer condition evaluated per row via `MsiEvaluateConditionW`; when false, the operation is skipped without needing a separate `Component` |
-| `Action="mergeJson"` / `Action="mergeFile"` | — | Deep-merges a JSON object patch (`Value` inline JSON for `mergeJson`, or path to an overlay JSON file for `mergeFile`) into the target at `ElementPath` using RFC 7396 JSON Merge Patch semantics (`null` deletes a key; untouched sibling keys are preserved). Accepts JSONPath (`$` / `$.a.b`) or JSON Pointer (`/` / `/a/b`). |
-| `Sensitive` | No | When set to `yes`, masks the value and before/after snapshots as `******` in MSI logs (including verbose and dry-run logs) and the JSON transform log while still writing the original, unmasked value to the JSON file (or loading it into `Property` on `readValue`). When the value comes from a Windows Installer property (or when reading a secret with `readValue`), also mark the property hidden, e.g. `<Property Id="API_KEY" Hidden="yes" />` (`MsiHiddenProperties`). Also supported on `AppSettings` and `ConnectionString`. Default is `no` |
+| `Sensitive` | No | When set to `yes`, masks the value and before/after snapshots as `******` in MSI logs (including verbose and dry-run logs) and the JSON transform log while still writing the original, unmasked value to the JSON file (or loading it into `Property` on `readValue`). When the value comes from a Windows Installer property (or when reading a secret with `readValue`), also mark the property hidden, e.g. `<Property Id="API_KEY" Hidden="yes" />` (`MsiHiddenProperties`). Also supported on `AppSettings`, `ConnectionString`, `LoggingLevel`, and `PreserveSettings`. Default is `no` |
 
 ### Value Typing
 
@@ -1648,9 +1649,10 @@ writes a JSON array with one entry per operation, appended as each operation com
 The NuGet package ships `tools/jsoncli.exe`, a console harness that runs the exact transform code of the custom action against a JSON file, outside of any MSI. Use it to try an `ElementPath` against a sample file, preview an action, or reproduce an operation from a transform log:
 
 ```
-jsoncli <action> <jsonFile> <elementPath> [value] [--index n] [--schema file] [--only-if-exists] [--sensitive] [--dry-run] [--quiet]
-jsoncli readValue <jsonFile> <elementPath> [--default value]
+jsoncli <action> <jsonFile> <elementPath> [value] [--index n] [--schema file] [--type <t>] [--culture <c>] [--only-if-exists] [--only-if-not-exists] [--allow-comments] [--create-file] [--create-if-missing] [--sensitive] [--dry-run] [--quiet]
+jsoncli readValue <jsonFile> <elementPath> [--default value] [--allow-comments]
 jsoncli validateSchema <jsonFile> <schemaFile>
+jsoncli --wxs <file.wxs> [--file <override.json>] [--prop NAME=VALUE ...] [--apply] [--quiet]
 ```
 
 ```

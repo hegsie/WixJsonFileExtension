@@ -57,22 +57,12 @@ namespace Hegsie.Wix.JsonExtension
 
 				if ((symbol.Flags & (int)JsonFlags.RawValue) == 0 && !string.IsNullOrEmpty(symbol.Value))
 				{
-					foreach (Match match in PropertyReferencePattern.Matches(symbol.Value))
-					{
-						string propertyRef = match.Groups[1].Value;
-						if (propertyRef.StartsWith("#") || propertyRef.StartsWith("!") ||
-						    propertyRef.StartsWith("$") || propertyRef.StartsWith("%") ||
-						    propertyRef == "\\[" || propertyRef == "\\]")
-						{
-							continue;
-						}
+					ValidatePropertyReferences(symbol, symbol.Value, declaredProperties, hiddenProperties, messaging);
+				}
 
-						if (declaredProperties.Contains(propertyRef) && !hiddenProperties.Contains(propertyRef))
-						{
-							messaging.Write(WarningMessages.SensitivePropertyShouldBeHidden(
-								symbol.SourceLineNumbers, "JsonFile", propertyRef));
-						}
-					}
+				if (!string.IsNullOrEmpty(symbol.DefaultValue))
+				{
+					ValidatePropertyReferences(symbol, symbol.DefaultValue, declaredProperties, hiddenProperties, messaging);
 				}
 
 				if ((symbol.Flags & (int)JsonFlags.ReadValue) != 0 &&
@@ -81,6 +71,31 @@ namespace Hegsie.Wix.JsonExtension
 				{
 					messaging.Write(WarningMessages.SensitivePropertyShouldBeHidden(
 						symbol.SourceLineNumbers, "JsonFile", symbol.Property));
+				}
+			}
+		}
+
+		private static void ValidatePropertyReferences(
+			JsonFileSymbol symbol,
+			string formattedValue,
+			HashSet<string> declaredProperties,
+			HashSet<string> hiddenProperties,
+			IMessaging messaging)
+		{
+			foreach (Match match in PropertyReferencePattern.Matches(formattedValue))
+			{
+				string propertyRef = match.Groups[1].Value;
+				if (propertyRef.StartsWith("#") || propertyRef.StartsWith("!") ||
+				    propertyRef.StartsWith("$") || propertyRef.StartsWith("%") ||
+				    propertyRef == "\\[" || propertyRef == "\\]")
+				{
+					continue;
+				}
+
+				if (declaredProperties.Contains(propertyRef) && !hiddenProperties.Contains(propertyRef))
+				{
+					messaging.Write(WarningMessages.SensitivePropertyShouldBeHidden(
+						symbol.SourceLineNumbers, "JsonFile", propertyRef));
 				}
 			}
 		}
