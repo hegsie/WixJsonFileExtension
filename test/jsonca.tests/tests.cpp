@@ -1208,9 +1208,42 @@ static void Test_NormalizePathKey_CanonicalizesCaseSeparatorsAndPrefixes()
     CHECK(NormalizePathKey(L"c:/config/app/settings.json") == canonical);
     CHECK(NormalizePathKey(L"C:\\Config\\.\\sub\\..\\App\\SETTINGS.JSON") == canonical);
     CHECK(NormalizePathKey(L"\\\\?\\C:\\Config\\App\\settings.json") == canonical);
-    CHECK(NormalizePathKey(L"\\\\?\\UNC\\Server\\Share\\cfg.json") == NormalizePathKey(L"//server/share/CFG.JSON"));
+
+    std::wstring uncCanonical = NormalizePathKey(L"//server/share/CFG.JSON");
+    CHECK(NormalizePathKey(L"\\\\?\\UNC\\Server\\Share\\cfg.json") == uncCanonical);
+    CHECK(NormalizePathKey(L"\\\\?\\unc\\Server\\Share\\cfg.json") == uncCanonical);
+    CHECK(NormalizePathKey(L"\\\\?\\uNc\\Server\\Share\\cfg.json") == uncCanonical);
+
+    // Non-ASCII Windows case-folding (U+00C4 'Ä' == U+00E4 'ä')
+    CHECK(NormalizePathKey(L"C:\\Konfig\\\u00C4nderung\\settings.json") ==
+          NormalizePathKey(L"c:/konfig/\u00E4nderung/SETTINGS.JSON"));
+
     CHECK(NormalizePathKey(NULL).empty());
     CHECK(NormalizePathKey(L"").empty());
+}
+
+static void Test_ScopedJsonFileBatch_PathAliasesSurviveCommit()
+{
+    auto f = WriteTempJson("{\"a\":\"init\",\"b\":\"init\",\"c\":\"init\"}");
+    std::wstring dir = fs::path(f).parent_path().wstring();
+    std::wstring name = fs::path(f).filename().wstring();
+
+    std::wstring slashAlias = dir + L"/" + name;
+    for (wchar_t& ch : slashAlias) { if (ch == L'\\') ch = L'/'; }
+    std::wstring lexicalAlias = dir + L"\\.\\" + name;
+
+    {
+        ScopedJsonFileBatch batch(f.c_str());
+        CHECK(SUCCEEDED(UpdateJsonFile(f.c_str(), L"$.a", L"one", 1 << FLAG_SETVALUE, -1, NULL, JSON_OPTION_DEFER_SCHEMA)));
+        CHECK(SUCCEEDED(UpdateJsonFile(slashAlias.c_str(), L"$.b", L"two", 1 << FLAG_SETVALUE, -1, NULL, JSON_OPTION_DEFER_SCHEMA)));
+        CHECK(SUCCEEDED(UpdateJsonFile(lexicalAlias.c_str(), L"$.c", L"three", 1 << FLAG_SETVALUE, -1, NULL, JSON_OPTION_DEFER_SCHEMA)));
+        CHECK(SUCCEEDED(batch.Commit()));
+    }
+
+    json j = ReadJson(f);
+    CHECK(j["a"].as<std::string>() == "one");
+    CHECK(j["b"].as<std::string>() == "two");
+    CHECK(j["c"].as<std::string>() == "three");
 }
 
 static void Test_TryJsonPathToJsonPointer_DeterministicAndNonDeterministic()
@@ -1433,6 +1466,7 @@ int main(int argc, char** argv)
     RunTest("MapJsonHresultToMsiError_AndSchemaInvalidData", Test_MapJsonHresultToMsiError_AndSchemaInvalidData);
     RunTest("UpdateJsonFile_MaskSnapshotsOption", Test_UpdateJsonFile_MaskSnapshotsOption);
     RunTest("NormalizePathKey_CanonicalizesCaseSeparatorsAndPrefixes", Test_NormalizePathKey_CanonicalizesCaseSeparatorsAndPrefixes);
+    RunTest("ScopedJsonFileBatch_PathAliasesSurviveCommit", Test_ScopedJsonFileBatch_PathAliasesSurviveCommit);
     RunTest("TryJsonPathToJsonPointer_DeterministicAndNonDeterministic", Test_TryJsonPathToJsonPointer_DeterministicAndNonDeterministic);
     RunTest("SetValue_CreateIfMissing_UpsertsNestedAndRejectsWildcard", Test_SetValue_CreateIfMissing_UpsertsNestedAndRejectsWildcard);
     RunTest("SetValue_CreateIfMissing_CreatesArraysAndRejectsOutOfBounds", Test_SetValue_CreateIfMissing_CreatesArraysAndRejectsOutOfBounds);

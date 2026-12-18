@@ -78,7 +78,7 @@ std::wstring NormalizePathKey(__in_z LPCWSTR wzPath)
         }
     }
 
-    if (path.rfind(L"\\\\?\\UNC\\", 0) == 0)
+    if (path.size() >= 8 && 0 == _wcsnicmp(path.c_str(), L"\\\\?\\UNC\\", 8))
     {
         path = L"\\\\" + path.substr(8);
     }
@@ -88,9 +88,35 @@ std::wstring NormalizePathKey(__in_z LPCWSTR wzPath)
     }
 
     std::wstring normalized = fs::path(path).lexically_normal().wstring();
-    for (wchar_t& ch : normalized)
+    if (!normalized.empty())
     {
-        ch = static_cast<wchar_t>(::towlower(ch));
+        int cch = ::LCMapStringEx(
+            LOCALE_NAME_INVARIANT,
+            LCMAP_UPPERCASE,
+            normalized.c_str(),
+            static_cast<int>(normalized.size()),
+            nullptr,
+            0,
+            nullptr,
+            nullptr,
+            0);
+        if (cch > 0)
+        {
+            std::wstring folded(static_cast<size_t>(cch), L'\0');
+            if (::LCMapStringEx(
+                    LOCALE_NAME_INVARIANT,
+                    LCMAP_UPPERCASE,
+                    normalized.c_str(),
+                    static_cast<int>(normalized.size()),
+                    &folded[0],
+                    cch,
+                    nullptr,
+                    nullptr,
+                    0) > 0)
+            {
+                return folded;
+            }
+        }
     }
     return normalized;
 }
@@ -372,14 +398,14 @@ static bool BatchMatchesFile(__in_z LPCWSTR wzFile)
     {
         return false;
     }
-    return 0 == _wcsicmp(NormalizeWindowsPath(wzFile).c_str(), g_pActiveJsonBatch->normPath.c_str());
+    return NormalizePathKey(wzFile) == g_pActiveJsonBatch->normPath;
 }
 
 ScopedJsonFileBatch::ScopedJsonFileBatch(__in_z LPCWSTR wzFile)
     : m_pState(new JsonFileBatchState())
 {
     m_pState->rawPath = wzFile ? wzFile : L"";
-    m_pState->normPath = NormalizeWindowsPath(wzFile);
+    m_pState->normPath = NormalizePathKey(wzFile);
     m_pState->prev = g_pActiveJsonBatch;
     g_pActiveJsonBatch = m_pState;
 }
