@@ -21,7 +21,8 @@ public static partial class JsonFileDefinitions
 			new IntermediateFieldDefinition(nameof(JsonFileSymbolFields.On), IntermediateFieldType.Number),
 			new IntermediateFieldDefinition(nameof(JsonFileSymbolFields.BackupSuffix), IntermediateFieldType.String),
 			new IntermediateFieldDefinition(nameof(JsonFileSymbolFields.ValueType), IntermediateFieldType.Number),
-			new IntermediateFieldDefinition(nameof(JsonFileSymbolFields.Culture), IntermediateFieldType.String)
+			new IntermediateFieldDefinition(nameof(JsonFileSymbolFields.Culture), IntermediateFieldType.String),
+			new IntermediateFieldDefinition(nameof(JsonFileSymbolFields.Condition), IntermediateFieldType.String)
 		},
 		typeof(JsonFileSymbol));
 }
@@ -41,7 +42,8 @@ public enum JsonFileSymbolFields
 	On,
 	BackupSuffix,
 	ValueType,
-	Culture
+	Culture,
+	Condition
 }
 
 public class JsonFileSymbol : IntermediateSymbol
@@ -149,5 +151,14 @@ public class JsonFileSymbol : IntermediateSymbol
 	{
 		get => this.Fields[(int)JsonFileSymbolFields.Culture].AsString();
 		set => this.Set((int)JsonFileSymbolFields.Culture, value);
+	}
+
+	/// <summary>
+	/// Optional MSI condition evaluated per row via MsiEvaluateConditionW; when false, the row is skipped.
+	/// </summary>
+	public string Condition
+	{
+		get => this.Fields[(int)JsonFileSymbolFields.Condition].AsString();
+		set => this.Set((int)JsonFileSymbolFields.Condition, value);
 	}
 }

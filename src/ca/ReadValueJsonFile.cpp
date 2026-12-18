@@ -42,8 +42,11 @@ extern "C" UINT WINAPI ReadValueJsonFile(
     // while it is being uninstalled.
     for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
     {
-        if (JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, jpInstall) ||
-            JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, jpUninstall))
+        if ((JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, jpInstall) ||
+             JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, jpUninstall)) &&
+            (NULL == pxfc->pwzCondition || L'\0' == *pxfc->pwzCondition ||
+             MSICONDITION_TRUE == ::MsiEvaluateConditionW(hInstall, pxfc->pwzCondition) ||
+             MSICONDITION_NONE == ::MsiEvaluateConditionW(hInstall, pxfc->pwzCondition)))
         {
             std::bitset<32> flags(pxfc->iJsonFlags);
             if (flags.test(FLAG_DELETEVALUE) ||
@@ -55,8 +58,10 @@ extern "C" UINT WINAPI ReadValueJsonFile(
             }
             else if (flags.test(FLAG_READVALUE))
             {
-                WcaLog(LOGMSG_STANDARD, "Updating property %ls from file %ls with path %ls", 
-                    pxfc->pwzProperty, pxfc->pwzFile, pxfc->pwzElementPath);
+                const bool fSensitive = flags.test(FLAG_SENSITIVE);
+                WcaLog(LOGMSG_STANDARD, "Updating property %ls from file %ls with path %ls%s",
+                    pxfc->pwzProperty, pxfc->pwzFile, pxfc->pwzElementPath,
+                    fSensitive ? " (sensitive)" : "");
 
                 std::wstring normFile = NormalizeWindowsPath(pxfc->pwzFile);
                 if (fs::exists(fs::path(normFile)))
@@ -121,7 +126,7 @@ extern "C" UINT WINAPI ReadValueJsonFile(
                     catch (const std::exception& e)
                     {
                         WcaLog(LOGMSG_STANDARD, "Failed to read value for property %ls: %s. Setting default.",
-                            pxfc->pwzProperty, e.what());
+                            pxfc->pwzProperty, fSensitive ? JSON_SENSITIVE_MASK : e.what());
                         WcaSetProperty(pxfc->pwzProperty, pxfc->pwzDefaultValue);
                     }
                 }

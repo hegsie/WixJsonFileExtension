@@ -337,7 +337,7 @@ Simplified syntax for .NET logging configuration:
 
 ### Grouping with JsonTransaction
 
-For complex JSON manipulations that involve multiple related edits, you can use the `JsonTransaction` element to group `JsonFile`, `AppSettings`, `ConnectionString`, and `LoggingLevel` children together and share inheritable defaults (`File`, `SchemaFile`, `CreateBackup`, `BackupSuffix`, `RestoreOnUninstall`, `On`, `Sensitive`, `OnlyIfExists`, `OnlyIfNotExists`, `AllowComments`, `CreateFile`). Any attribute specified directly on a child element overrides the transaction default.
+For complex JSON manipulations that involve multiple related edits, you can use the `JsonTransaction` element to group `JsonFile`, `AppSettings`, `ConnectionString`, and `LoggingLevel` children together and share inheritable defaults (`File`, `SchemaFile`, `CreateBackup`, `BackupSuffix`, `RestoreOnUninstall`, `On`, `Sensitive`, `OnlyIfExists`, `OnlyIfNotExists`, `AllowComments`, `CreateFile`, `CreateIfMissing`, `Condition`). Any attribute specified directly on a child element overrides the transaction default.
 
 **Example:**
 
@@ -477,8 +477,10 @@ The `JsonFile` element supports the following actions:
 | `OnlyIfNotExists` | No | When set to `yes`, the action is only performed if the ElementPath does not already exist in the JSON file. If the path already exists, the operation is skipped and the install continues. Useful for seeding default values during upgrades or repairs without overwriting user-customized settings. Mutually exclusive with `OnlyIfExists="yes"` and not supported on `Action="readValue"`. Default is `no` |
 | `AllowComments` | No | When set to `yes`, accepts `//` line comments, `/* */` block comments, and trailing commas (JSONC) when parsing the target file (and overlay file for `mergeFile`). Comments are stripped when writing back to disk. Default is `no` |
 | `CreateFile` | No | When set to `yes`, initializes a missing target JSON file (creating parent directories as needed) with `{}` (or `[]` for root array actions) before applying the operation, and deletes the file on MSI rollback. Not supported on `Action="readValue"`. Default is `no` |
+| `CreateIfMissing` | No | When set to `yes` on `Action="setValue"`, creates missing intermediate objects for deterministic JSONPath expressions (e.g. `$.a.b.c` or `$['a.b']['c']`) instead of failing with path not found. Default is `no` |
+| `Condition` | No | Optional Windows Installer condition evaluated per row via `MsiEvaluateConditionW`; when false, the operation is skipped without needing a separate `Component` |
 | `Action="mergeJson"` / `Action="mergeFile"` | — | Deep-merges a JSON object patch (`Value` inline JSON for `mergeJson`, or path to an overlay JSON file for `mergeFile`) into the target at `ElementPath` using RFC 7396 JSON Merge Patch semantics (`null` deletes a key; untouched sibling keys are preserved). Accepts JSONPath (`$` / `$.a.b`) or JSON Pointer (`/` / `/a/b`). |
-| `Sensitive` | No | When set to `yes`, masks the value and before/after snapshots as `******` in MSI logs (including verbose and dry-run logs) and the JSON transform log while still writing the original, unmasked value to the JSON file. Applies to write actions (not `readValue`). When the value comes from a Windows Installer property (or when reading a secret with `readValue`), also mark the property hidden, e.g. `<Property Id="MsiHiddenProperties" Value="API_KEY" />`. Also supported on `AppSettings` and `ConnectionString`. Default is `no` |
+| `Sensitive` | No | When set to `yes`, masks the value and before/after snapshots as `******` in MSI logs (including verbose and dry-run logs) and the JSON transform log while still writing the original, unmasked value to the JSON file (or loading it into `Property` on `readValue`). When the value comes from a Windows Installer property (or when reading a secret with `readValue`), also mark the property hidden, e.g. `<Property Id="API_KEY" Hidden="yes" />` (`MsiHiddenProperties`). Also supported on `AppSettings` and `ConnectionString`. Default is `no` |
 
 ### Value Typing
 

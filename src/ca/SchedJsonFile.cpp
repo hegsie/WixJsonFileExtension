@@ -3,6 +3,31 @@
 #include <map>
 #include <set>
 
+static bool EvaluateJsonRowCondition(
+    __in MSIHANDLE hInstall,
+    __in_z_opt LPCWSTR wzCondition,
+    __in_z LPCWSTR wzId
+    )
+{
+    if (NULL == wzCondition || L'\0' == *wzCondition)
+    {
+        return true;
+    }
+
+    MSICONDITION cond = ::MsiEvaluateConditionW(hInstall, wzCondition);
+    if (MSICONDITION_FALSE == cond)
+    {
+        WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Skipping row '%ls' because Condition '%ls' evaluated to false", wzId, wzCondition);
+        return false;
+    }
+    if (MSICONDITION_ERROR == cond)
+    {
+        WcaLog(LOGMSG_STANDARD, "WixJsonFile: Warning - Condition '%ls' on row '%ls' failed to evaluate; skipping row", wzCondition, wzId);
+        return false;
+    }
+    return true;
+}
+
 // Schedules rollback for a file using explicit action types (JSON_ROLLBACK_RESTORE,
 // JSON_ROLLBACK_DELETE, JSON_ROLLBACK_RESTORE_EMPTY). Never passes NULL/0 to WcaWriteStreamToCaData.
 static HRESULT ScheduleFileRollback(
@@ -288,8 +313,10 @@ static UINT SchedJsonFileCore(
     // loop through all the json configurations
     for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
     {
-        // Only rows timed for this phase whose component is making the matching transition.
-        if (JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
+        // Only rows timed for this phase whose component is making the matching transition
+        // and whose optional row-level Condition evaluates to true.
+        if (JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase) &&
+            EvaluateJsonRowCondition(hInstall, pxfc->pwzCondition, pxfc->wzId))
         {
             std::bitset<32> flags(pxfc->iJsonFlags);
             int iRecordFlags = pxfc->iJsonFlags;

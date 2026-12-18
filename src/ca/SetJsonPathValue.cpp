@@ -1,7 +1,132 @@
 #include "stdafx.h"
 #include "JsonFile.h"
 
-HRESULT SetJsonPathValue(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, bool createValue, int iValueType, __in_z_opt LPCWSTR wzCulture, bool fSensitive) {
+static void AppendJsonPointerToken(std::string& pointer, const std::string& token)
+{
+    pointer.push_back('/');
+    for (char c : token)
+    {
+        if (c == '~')
+        {
+            pointer.append("~0");
+        }
+        else if (c == '/')
+        {
+            pointer.append("~1");
+        }
+        else
+        {
+            pointer.push_back(c);
+        }
+    }
+}
+
+// Converts a deterministic JSONPath (e.g. $.a.b, $['a.b']['c/d'], $.items[0].name) into an
+// RFC 6901 JSON Pointer. Returns false for wildcards, recursive descent, filters, slices, or unions.
+bool TryJsonPathToJsonPointer(const std::string& jsonPath, std::string& pointerOut)
+{
+    pointerOut.clear();
+    if (jsonPath.empty() || jsonPath[0] != '$')
+    {
+        return false;
+    }
+
+    size_t i = 1;
+    if (i == jsonPath.size())
+    {
+        return false; // root "$" cannot be created as a child property
+    }
+
+    while (i < jsonPath.size())
+    {
+        if (jsonPath[i] == '.')
+        {
+            ++i;
+            if (i >= jsonPath.size() || jsonPath[i] == '.' || jsonPath[i] == '*')
+            {
+                return false; // recursive descent ".." or wildcard ".*"
+            }
+            size_t start = i;
+            while (i < jsonPath.size() && jsonPath[i] != '.' && jsonPath[i] != '[')
+            {
+                if (jsonPath[i] == '*' || jsonPath[i] == '?' || jsonPath[i] == ',')
+                {
+                    return false;
+                }
+                ++i;
+            }
+            if (i == start)
+            {
+                return false;
+            }
+            AppendJsonPointerToken(pointerOut, jsonPath.substr(start, i - start));
+        }
+        else if (jsonPath[i] == '[')
+        {
+            ++i;
+            if (i >= jsonPath.size())
+            {
+                return false;
+            }
+            if (jsonPath[i] == '\'' || jsonPath[i] == '"')
+            {
+                char quote = jsonPath[i++];
+                std::string token;
+                bool closed = false;
+                while (i < jsonPath.size())
+                {
+                    char c = jsonPath[i++];
+                    if (c == '\\' && i < jsonPath.size())
+                    {
+                        token.push_back(jsonPath[i++]);
+                    }
+                    else if (c == quote)
+                    {
+                        closed = true;
+                        break;
+                    }
+                    else
+                    {
+                        token.push_back(c);
+                    }
+                }
+                if (!closed || i >= jsonPath.size() || jsonPath[i] != ']')
+                {
+                    return false;
+                }
+                ++i; // consume ']'
+                AppendJsonPointerToken(pointerOut, token);
+            }
+            else
+            {
+                size_t start = i;
+                while (i < jsonPath.size() && jsonPath[i] != ']')
+                {
+                    if (jsonPath[i] < '0' || jsonPath[i] > '9')
+                    {
+                        return false; // non-numeric index, wildcard, slice, filter, or union
+                    }
+                    ++i;
+                }
+                if (i == start || i >= jsonPath.size() || jsonPath[i] != ']')
+                {
+                    return false;
+                }
+                std::string indexToken = jsonPath.substr(start, i - start);
+                ++i; // consume ']'
+                AppendJsonPointerToken(pointerOut, indexToken);
+            }
+        }
+        else
+        {
+            return false;
+        }
+    }
+
+    return !pointerOut.empty();
+}
+
+HRESULT SetJsonPathValue(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, bool createValue, int iValueType, __in_z_opt LPCWSTR wzCulture, bool fSensitive, bool createIfMissing) {
 
     try
     {
@@ -130,8 +255,43 @@ HRESULT SetJsonPathValue(__in_z LPCWSTR wzFile, const std::string& sElementPath,
                         return hr;
                     }
                 }
+                else if (createIfMissing) {
+                    std::string pointerPath;
+                    if (!TryJsonPathToJsonPointer(sElementPath, pointerPath))
+                    {
+                        WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - CreateIfMissing=\"yes\" requires a deterministic JSONPath (no wildcards/filters/recursive descent): '%s'",
+                               sElementPath.c_str());
+                        return E_INVALIDARG;
+                    }
+
+                    json newValue;
+                    std::string convError;
+                    if (!ConvertAuthoredValue(valueUtf8, iValueType, wzCulture, NULL, newValue, convError))
+                    {
+                        WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - Value for path '%s' in file '%ls' does not convert to ValueType %s: %s",
+                               sElementPath.c_str(), wzFile, JsonValueTypeName(iValueType), fSensitive ? JSON_SENSITIVE_MASK : convError.c_str());
+                        return E_INVALIDARG;
+                    }
+
+                    std::error_code ec;
+                    jsonpointer::add(j, pointerPath, newValue, true, ec);
+                    if (ec)
+                    {
+                        WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - CreateIfMissing add failed for path '%s' (pointer '%s') in file '%ls': %s",
+                               sElementPath.c_str(), pointerPath.c_str(), wzFile, ec.message().c_str());
+                        return E_FAIL;
+                    }
+
+                    hr = WriteJsonOutput(wzFile, j);
+                    if (FAILED(hr))
+                    {
+                        return hr;
+                    }
+                    WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Created missing path '%s' (pointer '%s') in file '%ls'",
+                           sElementPath.c_str(), pointerPath.c_str(), wzFile);
+                }
                 else {
-                    WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - No elements found at path '%s' in file '%ls'. Ensure the path exists or use createJsonPointerValue action to create it.",
+                    WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - No elements found at path '%s' in file '%ls'. Ensure the path exists or use CreateIfMissing=\"yes\" / createJsonPointerValue action to create it.",
                            sElementPath.c_str(), wzFile);
 
                     return HRESULT_FROM_WIN32(ERROR_OBJECT_NOT_FOUND);

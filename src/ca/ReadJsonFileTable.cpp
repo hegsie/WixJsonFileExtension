@@ -2,7 +2,7 @@
 #include "JsonFile.h"
 
 LPCWSTR vcsJsonFileQuery = L"SELECT `WixJsonFile`.`JsonConfig`, `WixJsonFile`.`File`, `WixJsonFile`.`ElementPath`, "
-                           L"`WixJsonFile`.`Value`, `WixJsonFile`.`DefaultValue`, `WixJsonFile`.`Flags`, `WixJsonFile`.`Component_`, `WixJsonFile`.`Property`, `Component`.`Attributes`, `WixJsonFile`.`Index`, `WixJsonFile`.`SchemaFile`, `WixJsonFile`.`On`, `WixJsonFile`.`BackupSuffix`, `WixJsonFile`.`ValueType`, `WixJsonFile`.`Culture` FROM `WixJsonFile`,`Component` "
+                           L"`WixJsonFile`.`Value`, `WixJsonFile`.`DefaultValue`, `WixJsonFile`.`Flags`, `WixJsonFile`.`Component_`, `WixJsonFile`.`Property`, `Component`.`Attributes`, `WixJsonFile`.`Index`, `WixJsonFile`.`SchemaFile`, `WixJsonFile`.`On`, `WixJsonFile`.`BackupSuffix`, `WixJsonFile`.`ValueType`, `WixJsonFile`.`Culture`, `WixJsonFile`.`Condition` FROM `WixJsonFile`,`Component` "
                            L"WHERE `WixJsonFile`.`Component_`=`Component`.`Component` ORDER BY `File`, `Sequence`";
 
 static HRESULT AddJsonFileChangeToList(
@@ -182,6 +182,12 @@ HRESULT ReadJsonFileTable(
         ExitOnFailure(hr, "failed to get Culture for WixJsonFile: %ls", (*ppxfcTail)->wzId)
         hr = StrAllocString(&(*ppxfcTail)->pwzCulture, pwzData, 0);
         ExitOnFailure(hr, "failed to allocate buffer for culture")
+
+        // Get the optional row-level MSI condition (raw, evaluated by MsiEvaluateConditionW)
+        hr = WcaGetRecordString(hRec, jfqCondition, &pwzData);
+        ExitOnFailure(hr, "failed to get Condition for WixJsonFile: %ls", (*ppxfcTail)->wzId)
+        hr = StrAllocString(&(*ppxfcTail)->pwzCondition, pwzData, 0);
+        ExitOnFailure(hr, "failed to allocate buffer for condition")
     }
 
     // if we looped through all records all is well
@@ -214,6 +220,7 @@ void FreeJsonFileChangeList(
         ReleaseStr(pxfc->pwzSchemaFile);
         ReleaseStr(pxfc->pwzBackupSuffix);
         ReleaseStr(pxfc->pwzCulture);
+        ReleaseStr(pxfc->pwzCondition);
 
         // Free the structure itself
         MemFree(pxfc);

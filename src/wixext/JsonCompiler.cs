@@ -25,6 +25,8 @@ namespace Hegsie.Wix.JsonExtension
 		public bool? OnlyIfNotExists { get; set; }
 		public bool? AllowComments { get; set; }
 		public bool? CreateFile { get; set; }
+		public bool? CreateIfMissing { get; set; }
+		public string Condition { get; set; }
 	}
 
 	public sealed class JsonCompiler : BaseCompilerExtension
@@ -131,6 +133,8 @@ namespace Hegsie.Wix.JsonExtension
 			bool? onlyIfNotExists = null;
 			bool? allowComments = null;
 			bool? createFile = null;
+			bool? createIfMissing = null;
+			string condition = null;
 			bool? sensitive = null;
 			JsonValueType valueType = JsonValueType.Auto;
 			string culture = null;
@@ -256,6 +260,14 @@ namespace Hegsie.Wix.JsonExtension
 								// Initialize a missing target JSON file with {} (or [] for root array actions) before applying
 								createFile = ParseYesNo(node, sourceLineNumbers, attribute, "CreateFile");
 								break;
+							case "CreateIfMissing":
+								// Create missing intermediate objects on deterministic setValue JSONPath expressions
+								createIfMissing = ParseYesNo(node, sourceLineNumbers, attribute, "CreateIfMissing");
+								break;
+							case "Condition":
+								// Optional row-level MSI condition evaluated via MsiEvaluateConditionW
+								condition = ParseHelper.GetAttributeValue(sourceLineNumbers, attribute);
+								break;
 							case "Sensitive":
 								// Mask the value and before/after snapshots in MSI and transform logs while
 								// still writing the original, unmasked value to the JSON file.
@@ -348,6 +360,14 @@ namespace Hegsie.Wix.JsonExtension
 				{
 					createFile = transactionDefaults.CreateFile.Value;
 				}
+				if (!createIfMissing.HasValue && transactionDefaults.CreateIfMissing.HasValue)
+				{
+					createIfMissing = transactionDefaults.CreateIfMissing.Value;
+				}
+				if (string.IsNullOrEmpty(condition) && !string.IsNullOrEmpty(transactionDefaults.Condition))
+				{
+					condition = transactionDefaults.Condition;
+				}
 			}
 
 			JsonTiming resolvedOn = on ?? JsonTiming.Install;
@@ -368,6 +388,7 @@ namespace Hegsie.Wix.JsonExtension
 			bool resolvedOnlyIfNotExists = onlyIfNotExists ?? false;
 			bool resolvedAllowComments = allowComments ?? false;
 			bool resolvedCreateFile = createFile ?? false;
+			bool resolvedCreateIfMissing = createIfMissing ?? false;
 			bool resolvedSensitive = sensitive ?? false;
 
 			if (!string.IsNullOrEmpty(schemaFile))
@@ -389,6 +410,10 @@ namespace Hegsie.Wix.JsonExtension
 			if (resolvedCreateFile)
 			{
 				flags |= (int)JsonFlags.CreateFile;
+			}
+			if (resolvedCreateIfMissing)
+			{
+				flags |= (int)JsonFlags.CreateIfMissing;
 			}
 			if (resolvedSensitive)
 			{
@@ -415,9 +440,9 @@ namespace Hegsie.Wix.JsonExtension
 				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "CreateFile", "Action"));
 			}
 
-			if (resolvedSensitive && action == (int)JsonAction.ReadValue)
+			if (resolvedCreateIfMissing && action != (int)JsonAction.SetValue)
 			{
-				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "Sensitive", "Action"));
+				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "CreateIfMissing", "Action"));
 			}
 
 			if (resolvedCreateBackup)
@@ -493,7 +518,8 @@ namespace Hegsie.Wix.JsonExtension
 				On = (int)resolvedOn,
 				BackupSuffix = backupSuffix,
 				ValueType = valueType == JsonValueType.Auto ? (int?)null : (int)valueType,
-				Culture = string.IsNullOrEmpty(culture) ? null : culture
+				Culture = string.IsNullOrEmpty(culture) ? null : culture,
+				Condition = string.IsNullOrEmpty(condition) ? null : condition
 			});
 
 			// Each timing has its own immediate scheduling action because the two phases sit at
@@ -716,9 +742,16 @@ namespace Hegsie.Wix.JsonExtension
 					Messaging.Write(ErrorMessages.ExpectedAttribute(sourceLineNumbers, node.Name.ToString(), "Property", "Action", "readValue"));
 				}
 				// Validate property name format (should be uppercase)
-				else if (!string.IsNullOrEmpty(property) && property != property.ToUpperInvariant())
+				else if (!string.IsNullOrEmpty(property))
 				{
-					Messaging.Write(WarningMessages.PropertyNameShouldBeUppercase(sourceLineNumbers, node.Name.ToString(), property));
+					if (property != property.ToUpperInvariant())
+					{
+						Messaging.Write(WarningMessages.PropertyNameShouldBeUppercase(sourceLineNumbers, node.Name.ToString(), property));
+					}
+					if (sensitive)
+					{
+						ValidateSensitivePropertyReferences(node, sourceLineNumbers, "[" + property + "]", section);
+					}
 				}
 			}
 			else if ((action == (int)JsonAction.SetValue || action == (int)JsonAction.ReplaceJsonValue || 
@@ -1096,6 +1129,12 @@ namespace Hegsie.Wix.JsonExtension
 						case "CreateFile":
 							defaults.CreateFile = ParseYesNo(node, sourceLineNumbers, attribute, "CreateFile");
 							break;
+						case "CreateIfMissing":
+							defaults.CreateIfMissing = ParseYesNo(node, sourceLineNumbers, attribute, "CreateIfMissing");
+							break;
+						case "Condition":
+							defaults.Condition = ParseHelper.GetAttributeValue(sourceLineNumbers, attribute);
+							break;
 						default:
 							ParseHelper.UnexpectedAttribute(node, attribute);
 							break;
@@ -1189,6 +1228,7 @@ namespace Hegsie.Wix.JsonExtension
 		{
 			string schemaFile = null;
 			string backupSuffix = null;
+			string condition = null;
 			bool createBackup = false;
 			bool restoreOnUninstall = false;
 			JsonTiming on = JsonTiming.Install;
@@ -1201,6 +1241,7 @@ namespace Hegsie.Wix.JsonExtension
 				backupSuffix = transactionDefaults.BackupSuffix;
 				restoreOnUninstall = transactionDefaults.RestoreOnUninstall ?? false;
 				on = transactionDefaults.On ?? JsonTiming.Install;
+				condition = transactionDefaults.Condition;
 				if (!explicitSensitive.HasValue && transactionDefaults.Sensitive.HasValue)
 				{
 					sensitive = transactionDefaults.Sensitive.Value;
@@ -1271,7 +1312,8 @@ namespace Hegsie.Wix.JsonExtension
 				Sequence = resolvedSequence,
 				SchemaFile = schemaFile,
 				On = (int)on,
-				BackupSuffix = backupSuffix
+				BackupSuffix = backupSuffix,
+				Condition = string.IsNullOrEmpty(condition) ? null : condition
 			});
 
 			const CustomActionPlatforms allPlatforms = CustomActionPlatforms.X86 | CustomActionPlatforms.X64 | CustomActionPlatforms.ARM64;

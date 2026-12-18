@@ -359,9 +359,10 @@ HRESULT UpdateJsonFile(
     try
     {
         bool create = flags.test(FLAG_CREATEVALUE);
+        bool createIfMissing = flags.test(FLAG_CREATEIFMISSING);
         if (flags.test(FLAG_SETVALUE) || create) {
-            WcaLog(LOGMSG_VERBOSE, "Setting JSON value (create=%s)", create ? "true" : "false");
-            hr = SetJsonPathValue(wzFile, elementPath, wzValue, create, iValueType, wzCulture, fSensitive);
+            WcaLog(LOGMSG_VERBOSE, "Setting JSON value (create=%s, createIfMissing=%s)", create ? "true" : "false", createIfMissing ? "true" : "false");
+            hr = SetJsonPathValue(wzFile, elementPath, wzValue, create, iValueType, wzCulture, fSensitive, createIfMissing);
         }
         else if (flags.test(FLAG_DELETEVALUE)) {
             WcaLog(LOGMSG_VERBOSE, "Deleting JSON value");

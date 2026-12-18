@@ -1177,6 +1177,65 @@ static void Test_UpdateJsonFile_MaskSnapshotsOption()
     CHECK(ReadJson(f)["public"].as<std::string>() == "changed");
 }
 
+static void Test_TryJsonPathToJsonPointer_DeterministicAndNonDeterministic()
+{
+    std::string ptr;
+
+    CHECK(TryJsonPathToJsonPointer("$.a.b.c", ptr) && ptr == "/a/b/c");
+    CHECK(TryJsonPathToJsonPointer("$['a.b']['c/d']['e~f']", ptr) && ptr == "/a.b/c~1d/e~0f");
+    CHECK(TryJsonPathToJsonPointer("$.items[0].name", ptr) && ptr == "/items/0/name");
+    CHECK(TryJsonPathToJsonPointer("$[\"escaped\\\"key\"]", ptr) && ptr == "/escaped\"key");
+
+    // Non-deterministic / unsupported paths must be rejected
+    CHECK(!TryJsonPathToJsonPointer("$", ptr));
+    CHECK(!TryJsonPathToJsonPointer("a.b", ptr));
+    CHECK(!TryJsonPathToJsonPointer("$.a.*", ptr));
+    CHECK(!TryJsonPathToJsonPointer("$..b", ptr));
+    CHECK(!TryJsonPathToJsonPointer("$.items[?(@.id==1)].name", ptr));
+    CHECK(!TryJsonPathToJsonPointer("$.items[0:2]", ptr));
+    CHECK(!TryJsonPathToJsonPointer("$.items[0,1]", ptr));
+    CHECK(!TryJsonPathToJsonPointer("$.items[-1]", ptr));
+}
+
+static void Test_SetValue_CreateIfMissing_UpsertsNestedAndRejectsWildcard()
+{
+    std::wstring path = WriteTempJson("{\"existing\": 1}");
+
+    // Without CreateIfMissing, missing nested path fails
+    HRESULT hr = UpdateJsonFile(path.c_str(), L"$.nested.deep.key", L"hello",
+        (1 << FLAG_SETVALUE), -1, L"", 0, NULL);
+    CHECK(FAILED(hr));
+
+    // With CreateIfMissing, deterministic JSONPath creates intermediate objects and sets value
+    hr = UpdateJsonFile(path.c_str(), L"$.nested.deep.key", L"hello",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+
+    // Bracket-quoted key with dot and slash also upserts cleanly
+    hr = UpdateJsonFile(path.c_str(), L"$['a.b']['c/d']", L"42",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+
+    json out = ReadJson(path);
+    CHECK(out["existing"].as<int>() == 1);
+    CHECK(out["nested"]["deep"]["key"].as<std::string>() == "hello");
+    CHECK(out["a.b"]["c/d"].as<int>() == 42);
+
+    // Updating an existing path still works normally with CreateIfMissing set
+    hr = UpdateJsonFile(path.c_str(), L"$.nested.deep.key", L"updated",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+    out = ReadJson(path);
+    CHECK(out["nested"]["deep"]["key"].as<std::string>() == "updated");
+
+    // Non-deterministic wildcard path still fails even with CreateIfMissing
+    hr = UpdateJsonFile(path.c_str(), L"$.missing.*.key", L"nope",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(FAILED(hr));
+
+    RemoveFile(path);
+}
+
 static void WriteJUnit(const std::string& path)
 {
     int failures = 0;
@@ -1272,6 +1331,8 @@ int main(int argc, char** argv)
     RunTest("ScopedJsonFileBatch_MultipleOpsSingleCommit_AndDiscard", Test_ScopedJsonFileBatch_MultipleOpsSingleCommit_AndDiscard);
     RunTest("MapJsonHresultToMsiError_AndSchemaInvalidData", Test_MapJsonHresultToMsiError_AndSchemaInvalidData);
     RunTest("UpdateJsonFile_MaskSnapshotsOption", Test_UpdateJsonFile_MaskSnapshotsOption);
+    RunTest("TryJsonPathToJsonPointer_DeterministicAndNonDeterministic", Test_TryJsonPathToJsonPointer_DeterministicAndNonDeterministic);
+    RunTest("SetValue_CreateIfMissing_UpsertsNestedAndRejectsWildcard", Test_SetValue_CreateIfMissing_UpsertsNestedAndRejectsWildcard);
 
     std::string out = (argc > 1) ? argv[1] : "cpp-tests.xml";
     WriteJUnit(out);

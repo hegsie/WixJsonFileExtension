@@ -43,6 +43,7 @@ static int Usage()
         L"  --only-if-not-exists  skip the operation when elementPath already exists (OnlyIfNotExists=\"yes\")\n"
         L"  --allow-comments      accept //, /* */ comments and trailing commas when parsing (AllowComments=\"yes\")\n"
         L"  --create-file         create the target JSON file if missing before applying (CreateFile=\"yes\")\n"
+        L"  --create-if-missing   create missing intermediate objects on setValue JSONPath (CreateIfMissing=\"yes\")\n"
         L"  --sensitive           mask value and before/after snapshots as '******' (Sensitive=\"yes\")\n"
         L"  --dry-run          report what would be done, write nothing (JSONEXT_DRYRUN=1)\n"
         L"  --quiet            print nothing but errors; rely on the exit code\n"
@@ -398,6 +399,7 @@ int wmain(int argc, wchar_t* argv[])
     bool onlyIfNotExists = false;
     bool allowComments = false;
     bool createFile = false;
+    bool createIfMissing = false;
     bool sensitive = false;
     bool quiet = false;
 
@@ -444,6 +446,7 @@ int wmain(int argc, wchar_t* argv[])
         else if (opt == L"--only-if-not-exists") { onlyIfNotExists = true; }
         else if (opt == L"--allow-comments") { allowComments = true; }
         else if (opt == L"--create-file") { createFile = true; }
+        else if (opt == L"--create-if-missing") { createIfMissing = true; }
         else if (opt == L"--sensitive") { sensitive = true; }
         else if (opt == L"--dry-run") { options |= JSON_OPTION_DRYRUN; }
         else if (opt == L"--quiet") { quiet = true; }
@@ -478,6 +481,7 @@ int wmain(int argc, wchar_t* argv[])
     if (onlyIfNotExists) flags |= 1 << FLAG_ONLYIFNOTEXISTS;
     if (allowComments) flags |= 1 << FLAG_ALLOWCOMMENTS;
     if (createFile) flags |= 1 << FLAG_CREATEFILE;
+    if (createIfMissing) flags |= 1 << FLAG_CREATEIFMISSING;
     if (sensitive) flags |= 1 << FLAG_SENSITIVE;
     if (!schema.empty()) flags |= 1 << FLAG_VALIDATESCHEMA;
 
