@@ -35,7 +35,7 @@ void ApplyJsonMergePatch(json& target, const json& patch)
     }
 }
 
-static HRESULT ApplyMergeAtElementPath(const std::wstring& filePath, const std::string& elementPath, const json& patch, bool fAllowComments)
+static HRESULT ApplyMergeAtElementPath(const std::wstring& filePath, const std::string& elementPath, const json& patch, bool fAllowComments, bool fSensitive)
 {
     HRESULT hr = S_OK;
 
@@ -88,37 +88,50 @@ static HRESULT ApplyMergeAtElementPath(const std::wstring& filePath, const std::
     }
     catch (const std::exception& e)
     {
-        hr = E_FAIL;
-        WcaLog(LOGMSG_STANDARD, "WixJsonFile: Exception in ApplyMergeAtElementPath: %hs", e.what());
+        hr = E_INVALIDARG;
+        WcaLog(LOGMSG_STANDARD, "WixJsonFile: Exception in ApplyMergeAtElementPath: %hs",
+            fSensitive ? JSON_SENSITIVE_MASK : e.what());
     }
 
 LExit:
     return hr;
 }
 
-HRESULT MergeJsonPath(const std::wstring& filePath, const std::string& elementPath, const std::string& patchJsonText, bool fAllowComments)
+HRESULT MergeJsonPath(const std::wstring& filePath, const std::string& elementPath, const std::string& patchJsonText, bool fAllowComments, bool fSensitive)
 {
     try
     {
         std::string text = fAllowComments ? StripJsonCommentsAndTrailingCommas(patchJsonText) : patchJsonText;
         json patch = json::parse(text);
-        return ApplyMergeAtElementPath(filePath, elementPath, patch, fAllowComments);
+        return ApplyMergeAtElementPath(filePath, elementPath, patch, fAllowComments, fSensitive);
     }
     catch (const std::exception& e)
     {
-        WcaLog(LOGMSG_STANDARD, "WixJsonFile: Failed to parse mergeJson patch: %hs", e.what());
+        WcaLog(LOGMSG_STANDARD, "WixJsonFile: Failed to parse mergeJson patch: %hs",
+            fSensitive ? JSON_SENSITIVE_MASK : e.what());
         return E_INVALIDARG;
     }
 }
 
-HRESULT MergeJsonFile(const std::wstring& filePath, const std::string& elementPath, const std::wstring& overlayFilePath, bool fAllowComments)
+HRESULT MergeJsonFile(const std::wstring& filePath, const std::string& elementPath, const std::wstring& overlayFilePath, bool fAllowComments, bool fSensitive)
 {
-    json patch;
-    HRESULT hr = ReadJsonDocument(overlayFilePath.c_str(), patch, fAllowComments);
-    if (FAILED(hr))
+    try
     {
-        WcaLog(LOGMSG_STANDARD, "WixJsonFile: Failed to read mergeFile overlay '%ls' (hr=0x%08X)", overlayFilePath.c_str(), hr);
-        return hr;
+        json patch;
+        HRESULT hr = ReadJsonDocument(overlayFilePath.c_str(), patch, fAllowComments);
+        if (FAILED(hr))
+        {
+            WcaLog(LOGMSG_STANDARD, "WixJsonFile: Failed to read mergeFile overlay '%ls' (hr=0x%08X)",
+                fSensitive ? JSON_SENSITIVE_MASK_W : overlayFilePath.c_str(), hr);
+            return hr;
+        }
+        return ApplyMergeAtElementPath(filePath, elementPath, patch, fAllowComments, fSensitive);
     }
-    return ApplyMergeAtElementPath(filePath, elementPath, patch, fAllowComments);
+    catch (const std::exception& e)
+    {
+        WcaLog(LOGMSG_STANDARD, "WixJsonFile: Failed to parse mergeFile overlay '%ls': %hs",
+            fSensitive ? JSON_SENSITIVE_MASK_W : overlayFilePath.c_str(),
+            fSensitive ? JSON_SENSITIVE_MASK : e.what());
+        return E_INVALIDARG;
+    }
 }

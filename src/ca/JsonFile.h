@@ -179,9 +179,38 @@ void FreeJsonFileChangeList(
 );
 // Execution options, set from the JSONEXT_LOGLEVEL / JSONEXT_DRYRUN properties by the immediate
 // scheduler and carried to the deferred action at the head of its CustomActionData.
-const int JSON_OPTION_VERBOSE = 1;       // log the matched value before and after every operation
-const int JSON_OPTION_DRYRUN = 2;        // log what would be done, write nothing
-const int JSON_OPTION_HAS_SENSITIVE = 4; // at least one scheduled record has FLAG_SENSITIVE
+const int JSON_OPTION_VERBOSE = 1;        // log the matched value before and after every operation
+const int JSON_OPTION_DRYRUN = 2;         // log what would be done, write nothing
+const int JSON_OPTION_HAS_SENSITIVE = 4;  // at least one scheduled record has FLAG_SENSITIVE
+const int JSON_OPTION_MASK_SNAPSHOTS = 8; // mask before/after snapshots (file touched by a sensitive row)
+const int JSON_OPTION_DEFER_SCHEMA = 16;  // caller will run schema validation once at end of file batch
+
+// Explicit rollback operation types serialized in ExecJsonFileRollback CustomActionData.
+const int JSON_ROLLBACK_RESTORE = 0;       // restore non-empty captured byte stream to file
+const int JSON_ROLLBACK_DELETE = 1;        // delete newly-created file on rollback
+const int JSON_ROLLBACK_RESTORE_EMPTY = 2; // restore 0-byte file on rollback (no stream)
+
+// Maps an operation failure HRESULT to its localized MSI Error table ID (25531-25534), or 0 if generic.
+inline UINT MapJsonHresultToMsiError(__in HRESULT hr)
+{
+    if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND))
+    {
+        return msierrJsonFileNotFound;
+    }
+    if (hr == E_INVALIDARG || hr == HRESULT_FROM_WIN32(ERROR_BAD_FORMAT))
+    {
+        return msierrJsonFileInvalidJson;
+    }
+    if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND) || hr == HRESULT_FROM_WIN32(ERROR_OBJECT_NOT_FOUND))
+    {
+        return msierrJsonFilePathNotFound;
+    }
+    if (hr == HRESULT_FROM_WIN32(ERROR_INVALID_DATA))
+    {
+        return msierrJsonFileSchemaFailed;
+    }
+    return 0;
+}
 
 // What one operation did, for the verbose log and the transform log (JSONEXT_TRANSFORMLOG).
 struct JSON_OPERATION_TRACE
@@ -266,8 +295,27 @@ struct ScopedAllowJsonComments
 
 // RFC 7396 JSON Merge Patch (MergeJsonPath.cpp).
 void ApplyJsonMergePatch(json& target, const json& patch);
-HRESULT MergeJsonPath(const std::wstring& filePath, const std::string& elementPath, const std::string& patchJsonText, bool fAllowComments = false);
-HRESULT MergeJsonFile(const std::wstring& filePath, const std::string& elementPath, const std::wstring& overlayFilePath, bool fAllowComments = false);
+HRESULT MergeJsonPath(const std::wstring& filePath, const std::string& elementPath, const std::string& patchJsonText, bool fAllowComments = false, bool fSensitive = false);
+HRESULT MergeJsonFile(const std::wstring& filePath, const std::string& elementPath, const std::wstring& overlayFilePath, bool fAllowComments = false, bool fSensitive = false);
+
+struct JsonFileBatchState;
+
+// RAII per-file batching scope (JsonWrite.cpp): buffers reads/writes for a single target file in
+// memory so multiple consecutive operations perform one parse and one atomic file replacement.
+class ScopedJsonFileBatch
+{
+public:
+    explicit ScopedJsonFileBatch(__in_z LPCWSTR wzFile);
+    ~ScopedJsonFileBatch();
+    ScopedJsonFileBatch(const ScopedJsonFileBatch&) = delete;
+    ScopedJsonFileBatch& operator=(const ScopedJsonFileBatch&) = delete;
+
+    HRESULT Commit();
+    bool IsDirty() const;
+
+private:
+    JsonFileBatchState* m_pState;
+};
 JSON_FILE_FORMAT DetectJsonFileFormat(__in_z LPCWSTR wzFile);
 std::string SerializeJson(const json& j, const JSON_FILE_FORMAT& format);
 std::string EncodeJsonBytes(const std::string& utf8Text, eJsonEncoding encoding);

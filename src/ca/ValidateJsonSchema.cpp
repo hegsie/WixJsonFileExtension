@@ -88,7 +88,7 @@ HRESULT ValidateJsonSchema(__in_z LPCWSTR wzFile, __in_z LPCWSTR wzSchemaFile, b
                 WcaLog(LOGMSG_STANDARD, "... and %u more schema violation(s)", static_cast<unsigned int>(cErrors - cMaxLogged));
             }
             WcaLog(LOGMSG_STANDARD, "JSON schema validation failed with %u violation(s)", static_cast<unsigned int>(cErrors));
-            return E_FAIL;
+            return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
         }
 
         WcaLog(LOGMSG_STANDARD, "JSON schema validation successful");
@@ -97,17 +97,17 @@ HRESULT ValidateJsonSchema(__in_z LPCWSTR wzFile, __in_z LPCWSTR wzSchemaFile, b
     catch (_com_error& e)
     {
         WcaLog(LOGMSG_STANDARD, "encountered COM error: %ls", e.ErrorMessage());
-        return E_FAIL;
+        return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
     }
     catch (std::exception& e)
     {
         // Also reached for a schema that does not compile (unknown draft, bad $ref, ...).
         WcaLog(LOGMSG_STANDARD, "Schema validation error: %s", e.what());
-        return E_FAIL;
+        return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
     }
     catch (...)
     {
         WcaLog(LOGMSG_STANDARD, "encountered unknown error during schema validation");
-        return E_FAIL;
+        return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
     }
 }

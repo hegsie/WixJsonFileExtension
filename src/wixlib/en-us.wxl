@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="en-us" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="msierrJsonFileFailedRead" Value="Failed to read the WixJsonFile table. Check the installation log for details." />
+  <String Id="msierrJsonFileNotFound" Value="The target JSON file '[2]' could not be found. Check the installation log for details." />
+  <String Id="msierrJsonFileInvalidJson" Value="The file '[2]' does not contain valid JSON. Check the installation log for details." />
+  <String Id="msierrJsonFilePathNotFound" Value="The JSON path '[3]' was not found in '[2]'. Check the installation log for details." />
+  <String Id="msierrJsonFileSchemaFailed" Value="JSON schema validation failed for '[2]'. Check the installation log for details." />
+</WixLocalization>

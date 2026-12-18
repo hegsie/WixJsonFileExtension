@@ -1110,6 +1110,73 @@ static void Test_CreateFile_InitializesMissingFileAndDryRunLeavesAbsent()
     fs::remove_all(fs::path(baseDir), ec);
 }
 
+static void Test_MergeFile_MalformedOverlay_ReturnsInvalidArg()
+{
+    auto target = WriteTempJson("{\"a\":1}\n");
+    auto badOverlay = WriteTempJson("{ not valid json !!!");
+    HRESULT hr = MergeJsonFile(target, "$", badOverlay, false, true);
+    CHECK(hr == E_INVALIDARG);
+    CHECK(ReadJson(target)["a"].as<int>() == 1);
+}
+
+static void Test_ScopedJsonFileBatch_MultipleOpsSingleCommit_AndDiscard()
+{
+    auto f = WriteTempJson("{\n  \"a\": 1,\n  \"b\": 2\n}\n");
+    {
+        ScopedJsonFileBatch batch(f.c_str());
+        CHECK(SUCCEEDED(UpdateJsonFile(f.c_str(), L"$.a", L"10", 1 << FLAG_SETVALUE, -1, NULL, JSON_OPTION_DEFER_SCHEMA)));
+        CHECK(SUCCEEDED(UpdateJsonFile(f.c_str(), L"$.b", L"20", 1 << FLAG_SETVALUE, -1, NULL, JSON_OPTION_DEFER_SCHEMA)));
+        CHECK(batch.IsDirty());
+        // Before Commit(), disk still holds original values
+        {
+            std::string raw;
+            CHECK(SUCCEEDED(ReadJsonTextUtf8(f.c_str(), raw, NULL)));
+            CHECK(raw.find("\"a\": 1") != std::string::npos);
+        }
+        CHECK(SUCCEEDED(batch.Commit()));
+        CHECK(!batch.IsDirty());
+    }
+    json committed = ReadJson(f);
+    CHECK(committed["a"].as<int>() == 10);
+    CHECK(committed["b"].as<int>() == 20);
+
+    // Uncommitted batch discards changes (atomicity on failure)
+    {
+        ScopedJsonFileBatch batch(f.c_str());
+        CHECK(SUCCEEDED(UpdateJsonFile(f.c_str(), L"$.a", L"999", 1 << FLAG_SETVALUE, -1, NULL, JSON_OPTION_DEFER_SCHEMA)));
+        CHECK(batch.IsDirty());
+    }
+    CHECK(ReadJson(f)["a"].as<int>() == 10);
+}
+
+static void Test_MapJsonHresultToMsiError_AndSchemaInvalidData()
+{
+    CHECK(MapJsonHresultToMsiError(HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) == msierrJsonFileNotFound);
+    CHECK(MapJsonHresultToMsiError(HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)) == msierrJsonFileNotFound);
+    CHECK(MapJsonHresultToMsiError(E_INVALIDARG) == msierrJsonFileInvalidJson);
+    CHECK(MapJsonHresultToMsiError(HRESULT_FROM_WIN32(ERROR_BAD_FORMAT)) == msierrJsonFileInvalidJson);
+    CHECK(MapJsonHresultToMsiError(HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) == msierrJsonFilePathNotFound);
+    CHECK(MapJsonHresultToMsiError(HRESULT_FROM_WIN32(ERROR_INVALID_DATA)) == msierrJsonFileSchemaFailed);
+    CHECK(MapJsonHresultToMsiError(E_FAIL) == 0);
+
+    auto doc = WriteTempJson("{\"port\":\"not-a-number\"}\n");
+    auto schema = WriteTempJson("{\"type\":\"object\",\"properties\":{\"port\":{\"type\":\"integer\"}}}\n");
+    HRESULT hr = ValidateJsonSchema(doc.c_str(), schema.c_str(), false);
+    CHECK(hr == HRESULT_FROM_WIN32(ERROR_INVALID_DATA));
+}
+
+static void Test_UpdateJsonFile_MaskSnapshotsOption()
+{
+    auto f = WriteTempJson("{\"secret\":\"s3cr3t\",\"public\":\"ok\"}\n");
+    JSON_OPERATION_TRACE trace;
+    HRESULT hr = UpdateJsonFile(f.c_str(), L"$.public", L"changed", 1 << FLAG_SETVALUE, -1, NULL,
+                                JSON_OPTION_MASK_SNAPSHOTS, &trace);
+    CHECK(SUCCEEDED(hr));
+    CHECK(trace.before == JSON_SENSITIVE_MASK);
+    CHECK(trace.after == JSON_SENSITIVE_MASK);
+    CHECK(ReadJson(f)["public"].as<std::string>() == "changed");
+}
+
 static void WriteJUnit(const std::string& path)
 {
     int failures = 0;
@@ -1201,6 +1268,10 @@ int main(int argc, char** argv)
     RunTest("MergeFile_AppliesOverlayAndHandlesMissingOverlay", Test_MergeFile_AppliesOverlayAndHandlesMissingOverlay);
     RunTest("AllowComments_StripsJsoncAndPreservesStrings", Test_AllowComments_StripsJsoncAndPreservesStrings);
     RunTest("CreateFile_InitializesMissingFileAndDryRunLeavesAbsent", Test_CreateFile_InitializesMissingFileAndDryRunLeavesAbsent);
+    RunTest("MergeFile_MalformedOverlay_ReturnsInvalidArg", Test_MergeFile_MalformedOverlay_ReturnsInvalidArg);
+    RunTest("ScopedJsonFileBatch_MultipleOpsSingleCommit_AndDiscard", Test_ScopedJsonFileBatch_MultipleOpsSingleCommit_AndDiscard);
+    RunTest("MapJsonHresultToMsiError_AndSchemaInvalidData", Test_MapJsonHresultToMsiError_AndSchemaInvalidData);
+    RunTest("UpdateJsonFile_MaskSnapshotsOption", Test_UpdateJsonFile_MaskSnapshotsOption);
 
     std::string out = (argc > 1) ? argv[1] : "cpp-tests.xml";
     WriteJUnit(out);

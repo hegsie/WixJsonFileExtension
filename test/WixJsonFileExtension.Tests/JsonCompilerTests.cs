@@ -640,5 +640,63 @@ namespace WixJsonFileExtension.Tests
                 Assert.True((sym.Flags & (int)JsonFlags.CreateFile) != 0);
             }
         }
+
+        [Fact]
+        public void ParseJsonFile_CreateFileAndOnlyIfExists_ReportsError()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "BadCreateOnlyIfExists"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", "setValue"),
+                new XAttribute("ElementPath", "$.a"),
+                new XAttribute("Value", "1"),
+                new XAttribute("CreateFile", "yes"),
+                new XAttribute("OnlyIfExists", "yes"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+
+            Assert.True(recorded.EncounteredError);
+        }
+
+        [Fact]
+        public void ParseJsonTransaction_CreateFileAndOnlyIfExists_ReportsError()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var tx = new XElement(JsonNs + "JsonTransaction",
+                new XAttribute("Id", "BadTxCreateOnlyIfExists"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("CreateFile", "yes"),
+                new XAttribute("OnlyIfExists", "yes"),
+                new XElement(JsonNs + "JsonFile",
+                    new XAttribute("Id", "TxChild"),
+                    new XAttribute("Action", "setValue"),
+                    new XAttribute("ElementPath", "$.a"),
+                    new XAttribute("Value", "1")));
+
+            compiler.ParseElement(intermediate, section, component, tx, ComponentContext());
+
+            Assert.True(recorded.EncounteredError);
+        }
+
+        [Fact]
+        public void ParseJsonFile_MergeJsonUnescapedBrackets_EmitsWarning()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "MergeUnescaped"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", "mergeJson"),
+                new XAttribute("ElementPath", "$.items[0]"),
+                new XAttribute("Value", "{\"a\":1}"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            Assert.Contains(recorded.Warnings, w => w.Id == (int)Hegsie.Wix.JsonExtension.WarningMessages.Ids.UnescapedBracketsInElementPath);
+        }
     }
 }

@@ -36,30 +36,34 @@ extern "C" UINT WINAPI ExecJsonFileRollback(
     // Loop through all files that need to be rolled back
     while (pwz && *pwz)
     {
+        int iRollbackAction = JSON_ROLLBACK_RESTORE;
+        hr = WcaReadIntegerFromCaData(&pwz, &iRollbackAction);
+        ExitOnFailure(hr, "failed to read rollback action from custom action data");
+
         hr = WcaReadStringFromCaData(&pwz, &pwzFileName);
         ExitOnFailure(hr, "failed to read file name from custom action data");
 
-        hr = WcaReadStreamFromCaData(&pwz, &pbData, &cbData);
-        ExitOnFailure(hr, "failed to read file contents from custom action data");
-
-        static const WCHAR DELETE_PREFIX[] = L"DELETE:";
-        const size_t cchDeletePrefix = 7;
-        if (0 == wcsncmp(pwzFileName, DELETE_PREFIX, cchDeletePrefix))
+        if (JSON_ROLLBACK_DELETE == iRollbackAction)
         {
-            LPCWSTR wzTarget = pwzFileName + cchDeletePrefix;
-            WcaLog(LOGMSG_VERBOSE, "Rolling back created JSON file (deleting): %ls", wzTarget);
-            std::wstring normTarget = NormalizeWindowsPath(wzTarget);
+            WcaLog(LOGMSG_VERBOSE, "Rolling back created JSON file (deleting): %ls", pwzFileName);
+            std::wstring normTarget = NormalizeWindowsPath(pwzFileName);
             if (!::DeleteFileW(normTarget.c_str()))
             {
                 DWORD err = ::GetLastError();
                 if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND)
                 {
-                    WcaLog(LOGMSG_STANDARD, "Warning: failed to delete file %ls during rollback (err=%lu)", wzTarget, err);
+                    WcaLog(LOGMSG_STANDARD, "Warning: failed to delete file %ls during rollback (err=%lu)", pwzFileName, err);
                 }
             }
         }
         else
         {
+            if (JSON_ROLLBACK_RESTORE == iRollbackAction)
+            {
+                hr = WcaReadStreamFromCaData(&pwz, &pbData, &cbData);
+                ExitOnFailure(hr, "failed to read file contents from custom action data");
+            }
+
             WcaLog(LOGMSG_VERBOSE, "Rolling back JSON file: %ls", pwzFileName);
 
             std::wstring normFile = NormalizeWindowsPath(pwzFileName);
@@ -77,9 +81,11 @@ extern "C" UINT WINAPI ExecJsonFileRollback(
             hFile = ::CreateFileW(normFile.c_str(), GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
             ExitOnInvalidHandleWithLastError(hFile, hr, "failed to open file for rollback: %ls", pwzFileName);
 
-            // Write out the old data
-            hr = FileWriteHandle(hFile, pbData, cbData);
-            ExitOnFailure(hr, "failed to write to file during rollback: %ls", pwzFileName);
+            if (cbData > 0)
+            {
+                hr = FileWriteHandle(hFile, pbData, cbData);
+                ExitOnFailure(hr, "failed to write to file during rollback: %ls", pwzFileName);
+            }
 
             ReleaseFile(hFile);
             hFile = INVALID_HANDLE_VALUE;

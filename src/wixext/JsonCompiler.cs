@@ -400,6 +400,11 @@ namespace Hegsie.Wix.JsonExtension
 				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "OnlyIfNotExists", "OnlyIfExists"));
 			}
 
+			if (resolvedCreateFile && resolvedOnlyIfExists)
+			{
+				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "CreateFile", "OnlyIfExists"));
+			}
+
 			if (resolvedOnlyIfNotExists && action == (int)JsonAction.ReadValue)
 			{
 				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "OnlyIfNotExists", "Action"));
@@ -788,6 +793,10 @@ namespace Hegsie.Wix.JsonExtension
 				{
 					Messaging.Write(WarningMessages.ElementPathShouldStartWithDollar(sourceLineNumbers, node.Name.ToString()));
 				}
+				if (!isJsonPointer && ContainsUnescapedBrackets(elementPath))
+				{
+					Messaging.Write(WarningMessages.UnescapedBracketsInElementPath(sourceLineNumbers, node.Name.ToString(), elementPath));
+				}
 			}
 			else
 			{
@@ -1102,6 +1111,11 @@ namespace Hegsie.Wix.JsonExtension
 			if (defaults.OnlyIfExists == true && defaults.OnlyIfNotExists == true)
 			{
 				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "OnlyIfNotExists", "OnlyIfExists"));
+			}
+
+			if (defaults.CreateFile == true && defaults.OnlyIfExists == true)
+			{
+				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "CreateFile", "OnlyIfExists"));
 			}
 
 			if (Messaging.EncounteredError)
