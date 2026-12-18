@@ -10,7 +10,7 @@ namespace jsonschema = jsoncons::jsonschema;
 // the conditional/combinator keywords. Every violation is logged with its instance location
 // before the validation is reported as failed, so a log shows what to fix rather than only
 // that something is wrong.
-HRESULT ValidateJsonSchema(__in_z LPCWSTR wzFile, __in_z LPCWSTR wzSchemaFile, bool fSensitive)
+HRESULT ValidateJsonSchema(__in_z LPCWSTR wzFile, __in_z LPCWSTR wzSchemaFile, bool fSensitive, __out_opt std::vector<std::string>* pViolationLogs)
 {
     try
     {
@@ -72,10 +72,14 @@ HRESULT ValidateJsonSchema(__in_z LPCWSTR wzFile, __in_z LPCWSTR wzSchemaFile, b
             if (cErrors <= cMaxLogged)
             {
                 std::string where = msg.instance_location().string();
-                WcaLog(LOGMSG_STANDARD, "Schema violation at '%s' (%s): %s",
-                    fSensitive ? JSON_SENSITIVE_MASK : (where.empty() ? "/" : where.c_str()),
-                    msg.keyword().c_str(),
-                    fSensitive ? JSON_SENSITIVE_MASK : msg.message().c_str());
+                const char* szLoc = fSensitive ? JSON_SENSITIVE_MASK : (where.empty() ? "/" : where.c_str());
+                const char* szMsg = fSensitive ? JSON_SENSITIVE_MASK : msg.message().c_str();
+                std::string line = std::string("Schema violation at '") + szLoc + "' (" + msg.keyword() + "): " + szMsg;
+                WcaLog(LOGMSG_STANDARD, "%s", line.c_str());
+                if (pViolationLogs)
+                {
+                    pViolationLogs->push_back(std::move(line));
+                }
             }
             return jsonschema::walk_result::advance;
         };

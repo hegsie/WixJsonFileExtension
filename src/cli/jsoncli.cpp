@@ -12,6 +12,7 @@
 #include "stdafx.h"
 #include "JsonFile.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cwchar>
 #include <fstream>
@@ -43,6 +44,7 @@ static int Usage()
         L"  --only-if-not-exists  skip the operation when elementPath already exists (OnlyIfNotExists=\"yes\")\n"
         L"  --allow-comments      accept //, /* */ comments and trailing commas when parsing (AllowComments=\"yes\")\n"
         L"  --create-file         create the target JSON file if missing before applying (CreateFile=\"yes\")\n"
+        L"  --create-if-missing   create missing intermediate objects on setValue JSONPath (CreateIfMissing=\"yes\")\n"
         L"  --sensitive           mask value and before/after snapshots as '******' (Sensitive=\"yes\")\n"
         L"  --dry-run          report what would be done, write nothing (JSONEXT_DRYRUN=1)\n"
         L"  --quiet            print nothing but errors; rely on the exit code\n"
@@ -232,6 +234,26 @@ static int RunWxsPreview(const std::wstring& wxsPath, const std::wstring& fileOv
     int opsFailed = 0;
     size_t pos = 0;
 
+    struct WxsOperation
+    {
+        std::wstring id;
+        std::wstring action;
+        std::wstring file;
+        std::wstring elementPath;
+        std::wstring value;
+        std::wstring property;
+        std::wstring schema;
+        std::wstring culture;
+        int flags = 0;
+        int index = -1;
+        int valueType = jvtAuto;
+        int sequence = 0;
+        bool isReadValue = false;
+    };
+
+    std::vector<WxsOperation> operations;
+    int nextDefaultSeq = 1;
+
     while ((pos = content.find(L'<', pos)) != std::wstring::npos)
     {
         if (content.compare(pos, 4, L"<!--") == 0)
@@ -240,7 +262,33 @@ static int RunWxsPreview(const std::wstring& wxsPath, const std::wstring& fileOv
             pos = (endComment == std::wstring::npos) ? content.size() : endComment + 3;
             continue;
         }
-        size_t endTag = content.find(L'>', pos + 1);
+        if (content.compare(pos, 9, L"<![CDATA[") == 0)
+        {
+            size_t endCdata = content.find(L"]]>", pos + 9);
+            pos = (endCdata == std::wstring::npos) ? content.size() : endCdata + 3;
+            continue;
+        }
+
+        // Scan for closing '>' while skipping quoted attribute values (XML 1.0 permits unescaped '>').
+        size_t endTag = std::wstring::npos;
+        wchar_t inQuote = 0;
+        for (size_t i = pos + 1; i < content.size(); ++i)
+        {
+            wchar_t ch = content[i];
+            if (inQuote != 0)
+            {
+                if (ch == inQuote) inQuote = 0;
+            }
+            else if (ch == L'"' || ch == L'\'')
+            {
+                inQuote = ch;
+            }
+            else if (ch == L'>')
+            {
+                endTag = i;
+                break;
+            }
+        }
         if (endTag == std::wstring::npos) break;
 
         std::wstring tag = content.substr(pos + 1, endTag - pos - 1);
@@ -274,7 +322,6 @@ static int RunWxsPreview(const std::wstring& wxsPath, const std::wstring& fileOv
             txDefaults = selfClosing ? std::map<std::wstring, std::wstring>{} : attrs;
             continue;
         }
-        if (localName != L"JsonFile") continue;
 
         auto getAttr = [&](const wchar_t* name) -> std::wstring
         {
@@ -284,30 +331,122 @@ static int RunWxsPreview(const std::wstring& wxsPath, const std::wstring& fileOv
             return (tx != txDefaults.end()) ? tx->second : L"";
         };
 
+        if (localName == L"AppSettings" || localName == L"ConnectionString" ||
+            localName == L"LoggingLevel" || localName == L"PreserveSettings")
+        {
+            // Filter On="uninstall" rows during install-phase preview.
+            std::wstring onAttr = getAttr(L"On");
+            if (onAttr == L"uninstall") continue;
+
+            std::wstring file = !fileOverride.empty() ? fileOverride : ResolveMsiFormatting(getAttr(L"File"), props);
+            std::wstring id = getAttr(L"Id");
+            int seq = getAttr(L"Sequence").empty() ? nextDefaultSeq++ : _wtoi(getAttr(L"Sequence").c_str());
+
+            if (localName == L"PreserveSettings")
+            {
+                if (!quiet)
+                {
+                    std::fwprintf(stdout, L"[%ls] PreserveSettings %ls in %ls (preview skipped: requires MSI install-time snapshot)\n",
+                        id.c_str(), ResolveMsiFormatting(getAttr(L"ElementPath"), props).c_str(), file.c_str());
+                }
+                continue;
+            }
+
+            WxsOperation op;
+            op.id = id;
+            op.action = L"setValue";
+            op.file = file;
+            op.sequence = seq;
+            op.flags = 1 << FLAG_SETVALUE;
+            if (localName == L"AppSettings")
+            {
+                std::wstring key = ResolveMsiFormatting(getAttr(L"Key"), props);
+                std::wstring cimAttr = getAttr(L"CreateIfMissing");
+                bool createIfMissing = cimAttr.empty() || IsYes(cimAttr);
+                if (createIfMissing)
+                {
+                    op.action = L"createJsonPointerValue";
+                    op.flags = 1 << FLAG_CREATEVALUE;
+                    std::wstring ptrKey = key;
+                    for (auto& ch : ptrKey)
+                    {
+                        if (ch == L'.') ch = L'/';
+                    }
+                    op.elementPath = L"/" + ptrKey;
+                }
+                else
+                {
+                    op.action = L"setValue";
+                    op.flags = (1 << FLAG_SETVALUE) | (1 << FLAG_ONLYIFEXISTS);
+                    op.elementPath = L"$." + key;
+                }
+            }
+            else if (localName == L"ConnectionString")
+            {
+                std::wstring name = ResolveMsiFormatting(getAttr(L"Name"), props);
+                op.elementPath = L"$.ConnectionStrings['" + name + L"']";
+            }
+            else
+            {
+                std::wstring category = ResolveMsiFormatting(getAttr(L"Category"), props);
+                op.elementPath = L"$.Logging.LogLevel['" + (category.empty() ? L"Default" : category) + L"']";
+                op.value = ResolveMsiFormatting(getAttr(L"Level"), props);
+            }
+            if (localName != L"LoggingLevel")
+            {
+                op.value = ResolveMsiFormatting(getAttr(L"Value"), props);
+            }
+            if (IsYes(getAttr(L"OnlyIfExists"))) op.flags |= 1 << FLAG_ONLYIFEXISTS;
+            if (IsYes(getAttr(L"OnlyIfNotExists"))) op.flags |= 1 << FLAG_ONLYIFNOTEXISTS;
+            if (IsYes(getAttr(L"AllowComments"))) op.flags |= 1 << FLAG_ALLOWCOMMENTS;
+            if (IsYes(getAttr(L"CreateFile"))) op.flags |= 1 << FLAG_CREATEFILE;
+            if (op.action == L"setValue" && IsYes(getAttr(L"CreateIfMissing"))) op.flags |= 1 << FLAG_CREATEIFMISSING;
+            if (IsYes(getAttr(L"Sensitive"))) op.flags |= 1 << FLAG_SENSITIVE;
+            operations.push_back(std::move(op));
+            continue;
+        }
+
+        if (localName != L"JsonFile") continue;
+
+        // Skip uninstall-only rows during install-phase WXS preview.
+        std::wstring onAttr = getAttr(L"On");
+        if (onAttr == L"uninstall") continue;
+
         std::wstring action = getAttr(L"Action");
         if (action.empty()) action = L"setValue";
         std::wstring file = !fileOverride.empty() ? fileOverride : ResolveMsiFormatting(getAttr(L"File"), props);
         std::wstring elementPath = ResolveMsiFormatting(getAttr(L"ElementPath"), props);
-        std::wstring value = ResolveMsiFormatting(getAttr(L"Value"), props);
+        std::wstring formattedAttr = getAttr(L"Formatted");
+        bool isFormatted = formattedAttr.empty() || IsYes(formattedAttr);
+        std::wstring value = isFormatted ? ResolveMsiFormatting(getAttr(L"Value"), props) : getAttr(L"Value");
         std::wstring schema = ResolveMsiFormatting(getAttr(L"SchemaFile"), props);
         std::wstring culture = getAttr(L"Culture");
         int index = getAttr(L"Index").empty() ? -1 : _wtoi(getAttr(L"Index").c_str());
+        int seq = getAttr(L"Sequence").empty() ? nextDefaultSeq++ : _wtoi(getAttr(L"Sequence").c_str());
+
+        WxsOperation op;
+        op.id = getAttr(L"Id");
+        op.action = action;
+        op.file = file;
+        op.elementPath = elementPath;
+        op.value = value;
+        op.property = getAttr(L"Property");
+        op.schema = schema;
+        op.culture = culture;
+        op.index = index;
+        op.sequence = seq;
 
         if (action == L"readValue")
         {
-            if (!quiet)
-            {
-                std::fwprintf(stdout, L"[%ls] readValue %ls in %ls -> [%ls]\n",
-                    getAttr(L"Id").c_str(), elementPath.c_str(), file.c_str(), getAttr(L"Property").c_str());
-            }
-            ++opsRun;
+            op.isReadValue = true;
+            operations.push_back(std::move(op));
             continue;
         }
 
         int flags = 0;
         if (!ActionFlags(action, flags))
         {
-            std::fwprintf(stderr, L"error: unknown Action '%ls' on JsonFile Id='%ls'\n", action.c_str(), getAttr(L"Id").c_str());
+            std::fwprintf(stderr, L"error: unknown Action '%ls' on JsonFile Id='%ls'\n", action.c_str(), op.id.c_str());
             ++opsFailed;
             continue;
         }
@@ -316,21 +455,40 @@ static int RunWxsPreview(const std::wstring& wxsPath, const std::wstring& fileOv
         if (IsYes(getAttr(L"OnlyIfNotExists"))) flags |= 1 << FLAG_ONLYIFNOTEXISTS;
         if (IsYes(getAttr(L"AllowComments"))) flags |= 1 << FLAG_ALLOWCOMMENTS;
         if (IsYes(getAttr(L"CreateFile"))) flags |= 1 << FLAG_CREATEFILE;
+        if (IsYes(getAttr(L"CreateIfMissing")) && action == L"setValue") flags |= 1 << FLAG_CREATEIFMISSING;
         if (IsYes(getAttr(L"Sensitive"))) flags |= 1 << FLAG_SENSITIVE;
         if (!schema.empty()) flags |= 1 << FLAG_VALIDATESCHEMA;
+        op.flags = flags;
 
-        int valueType = jvtAuto;
         std::wstring vt = getAttr(L"ValueType");
         if (!vt.empty())
         {
             const wchar_t* names[] = { L"auto", L"string", L"number", L"boolean", L"null", L"json", L"date" };
-            for (int i = 0; i < 7; ++i) { if (vt == names[i]) valueType = i; }
+            for (int i = 0; i < 7; ++i) { if (vt == names[i]) op.valueType = i; }
+        }
+        operations.push_back(std::move(op));
+    }
+
+    std::stable_sort(operations.begin(), operations.end(),
+        [](const WxsOperation& a, const WxsOperation& b) { return a.sequence < b.sequence; });
+
+    for (const auto& op : operations)
+    {
+        if (op.isReadValue)
+        {
+            if (!quiet)
+            {
+                std::fwprintf(stdout, L"[%ls] readValue %ls in %ls -> [%ls]\n",
+                    op.id.c_str(), op.elementPath.c_str(), op.file.c_str(), op.property.c_str());
+            }
+            ++opsRun;
+            continue;
         }
 
         int options = apply ? 0 : JSON_OPTION_DRYRUN;
         JSON_OPERATION_TRACE trace;
-        HRESULT hr = UpdateJsonFile(file.c_str(), elementPath.c_str(), value.c_str(), flags, index,
-            schema.c_str(), options, &trace, valueType, culture.empty() ? NULL : culture.c_str());
+        HRESULT hr = UpdateJsonFile(op.file.c_str(), op.elementPath.c_str(), op.value.c_str(), op.flags, op.index,
+            op.schema.c_str(), options, &trace, op.valueType, op.culture.empty() ? NULL : op.culture.c_str());
         ++opsRun;
         if (FAILED(hr)) ++opsFailed;
 
@@ -338,7 +496,7 @@ static int RunWxsPreview(const std::wstring& wxsPath, const std::wstring& fileOv
         {
             FILE* out = FAILED(hr) ? stderr : stdout;
             std::fwprintf(out, L"[%ls] %ls %ls in %ls -> %hs (hr=0x%08X)\n",
-                getAttr(L"Id").c_str(), action.c_str(), elementPath.c_str(), file.c_str(),
+                op.id.c_str(), op.action.c_str(), op.elementPath.c_str(), op.file.c_str(),
                 trace.outcome.c_str(), static_cast<unsigned int>(hr));
         }
     }
@@ -398,6 +556,7 @@ int wmain(int argc, wchar_t* argv[])
     bool onlyIfNotExists = false;
     bool allowComments = false;
     bool createFile = false;
+    bool createIfMissing = false;
     bool sensitive = false;
     bool quiet = false;
 
@@ -444,6 +603,7 @@ int wmain(int argc, wchar_t* argv[])
         else if (opt == L"--only-if-not-exists") { onlyIfNotExists = true; }
         else if (opt == L"--allow-comments") { allowComments = true; }
         else if (opt == L"--create-file") { createFile = true; }
+        else if (opt == L"--create-if-missing") { createIfMissing = true; }
         else if (opt == L"--sensitive") { sensitive = true; }
         else if (opt == L"--dry-run") { options |= JSON_OPTION_DRYRUN; }
         else if (opt == L"--quiet") { quiet = true; }
@@ -478,6 +638,7 @@ int wmain(int argc, wchar_t* argv[])
     if (onlyIfNotExists) flags |= 1 << FLAG_ONLYIFNOTEXISTS;
     if (allowComments) flags |= 1 << FLAG_ALLOWCOMMENTS;
     if (createFile) flags |= 1 << FLAG_CREATEFILE;
+    if (createIfMissing) flags |= 1 << FLAG_CREATEIFMISSING;
     if (sensitive) flags |= 1 << FLAG_SENSITIVE;
     if (!schema.empty()) flags |= 1 << FLAG_VALIDATESCHEMA;
 

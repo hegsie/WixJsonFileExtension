@@ -1175,6 +1175,199 @@ static void Test_UpdateJsonFile_MaskSnapshotsOption()
     CHECK(trace.before == JSON_SENSITIVE_MASK);
     CHECK(trace.after == JSON_SENSITIVE_MASK);
     CHECK(ReadJson(f)["public"].as<std::string>() == "changed");
+
+    // Failing schema validation with JSON_OPTION_MASK_SNAPSHOTS (without FLAG_SENSITIVE)
+    // must mask instance locations and violation messages in logged diagnostics.
+    auto schema = WriteTempJson("{\"type\":\"object\",\"properties\":{\"secret\":{\"type\":\"integer\"}}}\n");
+    JSON_OPERATION_TRACE maskedTrace;
+    HRESULT hrMasked = UpdateJsonFile(f.c_str(), L"$.public", L"changed2",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_VALIDATESCHEMA), -1, schema.c_str(),
+        JSON_OPTION_MASK_SNAPSHOTS, &maskedTrace);
+    CHECK(hrMasked == HRESULT_FROM_WIN32(ERROR_INVALID_DATA));
+    CHECK(!maskedTrace.schemaViolations.empty());
+    for (const auto& line : maskedTrace.schemaViolations)
+    {
+        CHECK(line.find(JSON_SENSITIVE_MASK) != std::string::npos);
+        CHECK(line.find("/secret") == std::string::npos);
+        CHECK(line.find("s3cr3t") == std::string::npos);
+    }
+
+    // Without JSON_OPTION_MASK_SNAPSHOTS, the failing instance location is logged unmasked.
+    JSON_OPERATION_TRACE unmaskedTrace;
+    HRESULT hrUnmasked = UpdateJsonFile(f.c_str(), L"$.public", L"changed3",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_VALIDATESCHEMA), -1, schema.c_str(),
+        0, &unmaskedTrace);
+    CHECK(hrUnmasked == HRESULT_FROM_WIN32(ERROR_INVALID_DATA));
+    CHECK(!unmaskedTrace.schemaViolations.empty());
+    CHECK(unmaskedTrace.schemaViolations[0].find("/secret") != std::string::npos);
+}
+
+static void Test_NormalizePathKey_CanonicalizesCaseSeparatorsAndPrefixes()
+{
+    std::wstring canonical = NormalizePathKey(L"C:\\Config\\App\\settings.json");
+    CHECK(NormalizePathKey(L"c:/config/app/settings.json") == canonical);
+    CHECK(NormalizePathKey(L"C:\\Config\\.\\sub\\..\\App\\SETTINGS.JSON") == canonical);
+    CHECK(NormalizePathKey(L"\\\\?\\C:\\Config\\App\\settings.json") == canonical);
+
+    std::wstring uncCanonical = NormalizePathKey(L"//server/share/CFG.JSON");
+    CHECK(NormalizePathKey(L"\\\\?\\UNC\\Server\\Share\\cfg.json") == uncCanonical);
+    CHECK(NormalizePathKey(L"\\\\?\\unc\\Server\\Share\\cfg.json") == uncCanonical);
+    CHECK(NormalizePathKey(L"\\\\?\\uNc\\Server\\Share\\cfg.json") == uncCanonical);
+
+    // Non-ASCII Windows case-folding (U+00C4 'Ä' == U+00E4 'ä')
+    CHECK(NormalizePathKey(L"C:\\Konfig\\\u00C4nderung\\settings.json") ==
+          NormalizePathKey(L"c:/konfig/\u00E4nderung/SETTINGS.JSON"));
+
+    CHECK(NormalizePathKey(NULL).empty());
+    CHECK(NormalizePathKey(L"").empty());
+}
+
+static void Test_ScopedJsonFileBatch_PathAliasesSurviveCommit()
+{
+    auto f = WriteTempJson("{\"a\":\"init\",\"b\":\"init\",\"c\":\"init\"}");
+    std::wstring dir = fs::path(f).parent_path().wstring();
+    std::wstring name = fs::path(f).filename().wstring();
+
+    std::wstring slashAlias = dir + L"/" + name;
+    for (wchar_t& ch : slashAlias) { if (ch == L'\\') ch = L'/'; }
+    std::wstring lexicalAlias = dir + L"\\.\\" + name;
+
+    {
+        ScopedJsonFileBatch batch(f.c_str());
+        CHECK(SUCCEEDED(UpdateJsonFile(f.c_str(), L"$.a", L"one", 1 << FLAG_SETVALUE, -1, NULL, JSON_OPTION_DEFER_SCHEMA)));
+        CHECK(SUCCEEDED(UpdateJsonFile(slashAlias.c_str(), L"$.b", L"two", 1 << FLAG_SETVALUE, -1, NULL, JSON_OPTION_DEFER_SCHEMA)));
+        CHECK(SUCCEEDED(UpdateJsonFile(lexicalAlias.c_str(), L"$.c", L"three", 1 << FLAG_SETVALUE, -1, NULL, JSON_OPTION_DEFER_SCHEMA)));
+        CHECK(SUCCEEDED(batch.Commit()));
+    }
+
+    json j = ReadJson(f);
+    CHECK(j["a"].as<std::string>() == "one");
+    CHECK(j["b"].as<std::string>() == "two");
+    CHECK(j["c"].as<std::string>() == "three");
+}
+
+static void Test_TryJsonPathToJsonPointer_DeterministicAndNonDeterministic()
+{
+    std::string ptr;
+
+    CHECK(TryJsonPathToJsonPointer("$.a.b.c", ptr) && ptr == "/a/b/c");
+    CHECK(TryJsonPathToJsonPointer("$['a.b']['c/d']['e~f']", ptr) && ptr == "/a.b/c~1d/e~0f");
+    CHECK(TryJsonPathToJsonPointer("$.items[0].name", ptr) && ptr == "/items/0/name");
+    CHECK(TryJsonPathToJsonPointer("$[\"escaped\\\"key\"]", ptr) && ptr == "/escaped\"key");
+
+    // Non-deterministic / unsupported paths must be rejected
+    CHECK(!TryJsonPathToJsonPointer("$", ptr));
+    CHECK(!TryJsonPathToJsonPointer("a.b", ptr));
+    CHECK(!TryJsonPathToJsonPointer("$.a.*", ptr));
+    CHECK(!TryJsonPathToJsonPointer("$..b", ptr));
+    CHECK(!TryJsonPathToJsonPointer("$.items[?(@.id==1)].name", ptr));
+    CHECK(!TryJsonPathToJsonPointer("$.items[0:2]", ptr));
+    CHECK(!TryJsonPathToJsonPointer("$.items[0,1]", ptr));
+    CHECK(!TryJsonPathToJsonPointer("$.items[-1]", ptr));
+}
+
+static void Test_SetValue_CreateIfMissing_UpsertsNestedAndRejectsWildcard()
+{
+    std::wstring path = WriteTempJson("{\"existing\": 1}");
+
+    // Without CreateIfMissing, missing nested path fails
+    HRESULT hr = UpdateJsonFile(path.c_str(), L"$.nested.deep.key", L"hello",
+        (1 << FLAG_SETVALUE), -1, L"", 0, NULL);
+    CHECK(FAILED(hr));
+
+    // With CreateIfMissing, deterministic JSONPath creates intermediate objects and sets value
+    hr = UpdateJsonFile(path.c_str(), L"$.nested.deep.key", L"hello",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+
+    // Bracket-quoted key with dot and slash also upserts cleanly
+    hr = UpdateJsonFile(path.c_str(), L"$['a.b']['c/d']", L"42",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+
+    json out = ReadJson(path);
+    CHECK(out["existing"].as<int>() == 1);
+    CHECK(out["nested"]["deep"]["key"].as<std::string>() == "hello");
+    CHECK(out["a.b"]["c/d"].as<int>() == 42);
+
+    // Updating an existing path still works normally with CreateIfMissing set
+    hr = UpdateJsonFile(path.c_str(), L"$.nested.deep.key", L"updated",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+    out = ReadJson(path);
+    CHECK(out["nested"]["deep"]["key"].as<std::string>() == "updated");
+
+    // Non-deterministic wildcard path still fails even with CreateIfMissing
+    hr = UpdateJsonFile(path.c_str(), L"$.missing.*.key", L"nope",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(FAILED(hr));
+
+    RemoveFile(path);
+}
+
+static void Test_SetValue_CreateIfMissing_CreatesArraysAndRejectsOutOfBounds()
+{
+    std::wstring path = WriteTempJson("{\"scalar\":123}");
+
+    // Creating $.items[0].name creates an actual JSON array (not {"0": ...})
+    HRESULT hr = UpdateJsonFile(path.c_str(), L"$.items[0].name", L"first",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+    json j = ReadJson(path);
+    CHECK(j["items"].is_array());
+    CHECK(j["items"].size() == 1);
+    CHECK(j["items"][0]["name"].as<std::string>() == "first");
+
+    // Appending at index == size succeeds
+    hr = UpdateJsonFile(path.c_str(), L"$.items[1].name", L"second",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+    j = ReadJson(path);
+    CHECK(j["items"].size() == 2);
+    CHECK(j["items"][1]["name"].as<std::string>() == "second");
+
+    // Quoted numeric key stays an object key
+    hr = UpdateJsonFile(path.c_str(), L"$['0']", L"zero-key",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+    j = ReadJson(path);
+    CHECK(j["0"].as<std::string>() == "zero-key");
+
+    // Out-of-bounds array index fails with E_INVALIDARG
+    hr = UpdateJsonFile(path.c_str(), L"$.items[5].name", L"bad",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(hr == E_INVALIDARG);
+
+    // Traversing through a scalar fails with E_INVALIDARG
+    hr = UpdateJsonFile(path.c_str(), L"$.scalar.child", L"bad",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(hr == E_INVALIDARG);
+
+    RemoveFile(path);
+}
+
+static void Test_MergeJson_RootPointer_WithExistenceGuards()
+{
+    std::wstring path = WriteTempJson("{\"a\":1}");
+    JSON_OPERATION_TRACE trace;
+
+    // OnlyIfExists on root pointer "/" must recognize the document root and apply the merge
+    HRESULT hr = UpdateJsonFile(path.c_str(), L"/", L"{\"b\":2}",
+        (1 << FLAG_MERGEJSON) | (1 << FLAG_ONLYIFEXISTS), -1, L"", 0, &trace);
+    CHECK(SUCCEEDED(hr));
+    CHECK(trace.outcome == "applied");
+    json j = ReadJson(path);
+    CHECK(j["a"].as<int>() == 1);
+    CHECK(j["b"].as<int>() == 2);
+
+    // OnlyIfNotExists on root pointer "/" must skip because the root exists
+    hr = UpdateJsonFile(path.c_str(), L"/", L"{\"c\":3}",
+        (1 << FLAG_MERGEJSON) | (1 << FLAG_ONLYIFNOTEXISTS), -1, L"", 0, &trace);
+    CHECK(SUCCEEDED(hr));
+    CHECK(trace.outcome == "skipped");
+    CHECK(!ReadJson(path).contains("c"));
+
+    RemoveFile(path);
 }
 
 static void WriteJUnit(const std::string& path)
@@ -1272,6 +1465,12 @@ int main(int argc, char** argv)
     RunTest("ScopedJsonFileBatch_MultipleOpsSingleCommit_AndDiscard", Test_ScopedJsonFileBatch_MultipleOpsSingleCommit_AndDiscard);
     RunTest("MapJsonHresultToMsiError_AndSchemaInvalidData", Test_MapJsonHresultToMsiError_AndSchemaInvalidData);
     RunTest("UpdateJsonFile_MaskSnapshotsOption", Test_UpdateJsonFile_MaskSnapshotsOption);
+    RunTest("NormalizePathKey_CanonicalizesCaseSeparatorsAndPrefixes", Test_NormalizePathKey_CanonicalizesCaseSeparatorsAndPrefixes);
+    RunTest("ScopedJsonFileBatch_PathAliasesSurviveCommit", Test_ScopedJsonFileBatch_PathAliasesSurviveCommit);
+    RunTest("TryJsonPathToJsonPointer_DeterministicAndNonDeterministic", Test_TryJsonPathToJsonPointer_DeterministicAndNonDeterministic);
+    RunTest("SetValue_CreateIfMissing_UpsertsNestedAndRejectsWildcard", Test_SetValue_CreateIfMissing_UpsertsNestedAndRejectsWildcard);
+    RunTest("SetValue_CreateIfMissing_CreatesArraysAndRejectsOutOfBounds", Test_SetValue_CreateIfMissing_CreatesArraysAndRejectsOutOfBounds);
+    RunTest("MergeJson_RootPointer_WithExistenceGuards", Test_MergeJson_RootPointer_WithExistenceGuards);
 
     std::string out = (argc > 1) ? argv[1] : "cpp-tests.xml";
     WriteJUnit(out);

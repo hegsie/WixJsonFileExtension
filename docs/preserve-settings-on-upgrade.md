@@ -32,6 +32,26 @@ Repeat the pair for each setting you want to keep. This carries over chosen keys
 
 Make the `DefaultValue` match the value in the file you ship, so a first install writes the same default back.
 
+## Preserving an entire JSON subtree with `<Json:PreserveSettings>`
+
+When you want to preserve an entire JSON object subtree (for example `$.CustomSettings` or `$`) across upgrades without listing every leaf key individually, use the `<Json:PreserveSettings>` composite element:
+
+```xml
+<Component Id="AppConfig">
+  <File Id="AppSettings" Name="appsettings.json" Source="appsettings.json" />
+
+  <Json:PreserveSettings
+    Id="PreserveCustom"
+    File="[#AppSettings]"
+    ElementPath="$.CustomSettings"
+    Sequence="10" />
+</Component>
+```
+
+`<Json:PreserveSettings>` automatically expands into:
+1. An immediate `readValue` row (`OnlyIfExists="yes"`) that reads `$.CustomSettings` before `InstallFiles` into an MSI property (`WIXJSON_PRESERVE_PRESERVECUSTOM`, or a custom `Property="..."`).
+2. A conditional deferred `mergeJson` row (`Condition="WIXJSON_PRESERVE_PRESERVECUSTOM"`) that deep-merges the preserved object back onto the newly installed file after `InstallFiles` — skipping cleanly on fresh installs when the file did not previously exist.
+
 ## Alternatives
 
 If the application can layer configuration, the cleanest design is often to never edit the shipped file. Keep user overrides in a separate file, for example under `ProgramData`, and add it with `ConfigurationBuilder`. Use the pattern above when the settings have to live in `appsettings.json` itself.

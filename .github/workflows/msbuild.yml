@@ -91,6 +91,7 @@ jobs:
         dotnet test test/WixJsonFileExtension.Tests/WixJsonFileExtension.Tests.csproj
         --configuration ${{ env.BUILD_CONFIGURATION }}
         -p:SolutionDir=${{ github.workspace }}\
+        --collect:"XPlat Code Coverage"
         --logger "trx;LogFileName=csharp-tests.trx"
         --results-directory ${{ github.workspace }}\TestResults
 
@@ -158,6 +159,10 @@ jobs:
         if ($LASTEXITCODE -ne 2) { Write-Error "jsoncli readValue --sensitive should fail with exit code 2"; exit 1 }
         & $cli setValue $f '$.app.missing' x --quiet
         if ($LASTEXITCODE -eq 0) { Write-Error "setValue on a missing path should fail"; exit 1 }
+        & $cli setValue $f '$.app.upserted.key' hello --create-if-missing --quiet
+        if ($LASTEXITCODE -ne 0 -or (Get-Content $f -Raw | ConvertFrom-Json).app.upserted.key -ne 'hello') { Write-Error "jsoncli --create-if-missing failed"; exit 1 }
+        & $cli --wxs TestJsonConfigInstaller\Product.wxs --file $f --quiet
+        if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1) { Write-Error "jsoncli --wxs crashed (exit $LASTEXITCODE)"; exit 1 }
         Write-Host "jsoncli harness smoke test passed"
         # The step's exit code is the last native command's unless set explicitly, and that last
         # command is an expected failure.

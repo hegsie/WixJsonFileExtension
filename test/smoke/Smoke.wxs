@@ -59,6 +59,8 @@
                                Name="Default" Value="Server=.;Database=Smoke" />
         <Json:LoggingLevel Id="SmokeLoggingLevel" File="[INSTALLFOLDER]appsettings.json"
                            Category="Default" Level="Information" />
+        <Json:PreserveSettings Id="SmokePreserve" File="[INSTALLFOLDER]appsettings.json"
+                               ElementPath="$.CustomSettings" Sensitive="yes" />
       </Component>
     </ComponentGroup>
   </Fragment>

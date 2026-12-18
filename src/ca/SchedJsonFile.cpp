@@ -1,7 +1,39 @@
 #include "stdafx.h"
 #include "JsonFile.h"
+#include <algorithm>
+#include <cwctype>
 #include <map>
 #include <set>
+
+static std::wstring NormalizeSchedulerPathKey(LPCWSTR wzPath)
+{
+    return NormalizePathKey(wzPath);
+}
+
+static bool EvaluateJsonRowCondition(
+    __in MSIHANDLE hInstall,
+    __in_z_opt LPCWSTR wzCondition,
+    __in_z LPCWSTR wzId
+    )
+{
+    if (NULL == wzCondition || L'\0' == *wzCondition)
+    {
+        return true;
+    }
+
+    MSICONDITION cond = ::MsiEvaluateConditionW(hInstall, wzCondition);
+    if (MSICONDITION_FALSE == cond)
+    {
+        WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Skipping row '%ls' because Condition '%ls' evaluated to false", wzId, wzCondition);
+        return false;
+    }
+    if (MSICONDITION_ERROR == cond)
+    {
+        WcaLog(LOGMSG_STANDARD, "WixJsonFile: Warning - Condition '%ls' on row '%ls' failed to evaluate; skipping row", wzCondition, wzId);
+        return false;
+    }
+    return true;
+}
 
 // Schedules rollback for a file using explicit action types (JSON_ROLLBACK_RESTORE,
 // JSON_ROLLBACK_DELETE, JSON_ROLLBACK_RESTORE_EMPTY). Never passes NULL/0 to WcaWriteStreamToCaData.
@@ -78,11 +110,13 @@ static UINT SchedJsonFileCore(
 
     // Files whose pre-transaction content has been captured for rollback (each once), the
     // files to back up before their first modification (file -> suffix), files with any
-    // CreateFile="yes" row in this phase, and files touched by any Sensitive="yes" row.
+    // CreateFile="yes" row in this phase, files touched by any Sensitive="yes" row, and
+    // rows whose optional MSI Condition evaluated to true.
     std::set<std::wstring> capturedFiles;
     std::map<std::wstring, std::wstring> backupFiles;
     std::set<std::wstring> createFiles;
     std::set<std::wstring> sensitiveFiles;
+    std::set<const JSON_FILE_CHANGE*> activeRows;
 
     PMSIHANDLE hView = NULL;
     PMSIHANDLE hRec = NULL;
@@ -155,30 +189,48 @@ static UINT SchedJsonFileCore(
 
     WcaLog(LOGMSG_VERBOSE, "Finished reading WixJsonFile table (%s phase)", jpUninstall == phase ? "uninstall" : "install");
 
-    // Track files that have any sensitive row (including readValue) so RestoreOnUninstall and
-    // whole-file/neighboring snapshots for that file are masked in the transform and verbose logs.
+    // Evaluate each row's optional MSI Condition once up front so every pass below (sensitive,
+    // CreateFile, RestoreOnUninstall, CreateBackup, and scheduling) honours it consistently.
+    for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
+    {
+        if (EvaluateJsonRowCondition(hInstall, pxfc->pwzCondition, pxfc->wzId))
+        {
+            activeRows.insert(pxfc);
+        }
+    }
+
+    // Track files that have any sensitive row (including readValue or inactive/other-phase rows)
+    // so RestoreOnUninstall and neighboring writes on that file mask before/after snapshots.
     for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
     {
         std::bitset<32> flags(pxfc->iJsonFlags);
         if (flags.test(FLAG_SENSITIVE))
         {
-            sensitiveFiles.insert(pxfc->pwzFile);
-            if (!flags.test(FLAG_READVALUE) && JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
-            {
-                iOptions |= JSON_OPTION_HAS_SENSITIVE;
-            }
+            sensitiveFiles.insert(NormalizeSchedulerPathKey(pxfc->pwzFile));
         }
     }
 
-    // Collect every file where any in-phase write row has CreateFile="yes" so rollback deletes
-    // newly created files even when CreateFile="yes" is on a later row for that file.
     for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
     {
         std::bitset<32> flags(pxfc->iJsonFlags);
-        if (flags.test(FLAG_CREATEFILE) && !flags.test(FLAG_READVALUE) &&
+        if (activeRows.count(pxfc) && !flags.test(FLAG_READVALUE) &&
+            JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase) &&
+            sensitiveFiles.count(NormalizeSchedulerPathKey(pxfc->pwzFile)))
+        {
+            iOptions |= JSON_OPTION_HAS_SENSITIVE;
+            break;
+        }
+    }
+
+    // Collect every file where any active in-phase write row has CreateFile="yes" so rollback
+    // deletes newly created files even when CreateFile="yes" is on a later row for that file.
+    for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
+    {
+        std::bitset<32> flags(pxfc->iJsonFlags);
+        if (activeRows.count(pxfc) && flags.test(FLAG_CREATEFILE) && !flags.test(FLAG_READVALUE) &&
             JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
         {
-            createFiles.insert(pxfc->pwzFile);
+            createFiles.insert(NormalizeSchedulerPathKey(pxfc->pwzFile));
         }
     }
 
@@ -187,9 +239,12 @@ static UINT SchedJsonFileCore(
         for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
         {
             std::bitset<32> flags(pxfc->iJsonFlags);
+            // Do not gate RestoreOnUninstall by activeRows: install-time Condition properties
+            // (e.g. ENV=prod, NOT Installed) are often false at uninstall, and RestoreJsonFileBackup
+            // safely returns S_FALSE when no backup was created.
             if (flags.test(FLAG_RESTOREBACKUP) &&
                 JsonRowRunsInPhase(TIMING_UNINSTALL, pxfc->isInstalled, pxfc->isAction, jpUninstall) &&
-                sensitiveFiles.count(pxfc->pwzFile))
+                sensitiveFiles.count(NormalizeSchedulerPathKey(pxfc->pwzFile)))
             {
                 iOptions |= JSON_OPTION_HAS_SENSITIVE;
                 break;
@@ -208,7 +263,7 @@ static UINT SchedJsonFileCore(
     // Uninstall phase, first: RestoreOnUninstall. Every file that any row of a component being
     // uninstalled asks to restore gets one synthesized "restore" record, ahead of all other records,
     // so the file is back to its pre-product state before any On="uninstall" modifications of it
-    // run. The restore is independent of the rows' own On timing.
+    // run. The restore is independent of the rows' own On timing and install-time Condition.
     if (jpUninstall == phase)
     {
         std::set<std::wstring> restoreFiles;
@@ -219,7 +274,8 @@ static UINT SchedJsonFileCore(
             {
                 continue;
             }
-            if (!restoreFiles.insert(pxfc->pwzFile).second)
+            std::wstring fileKey = NormalizeSchedulerPathKey(pxfc->pwzFile);
+            if (!restoreFiles.insert(fileKey).second)
             {
                 continue;
             }
@@ -228,7 +284,7 @@ static UINT SchedJsonFileCore(
 
             if (!(iOptions & JSON_OPTION_DRYRUN))
             {
-                if (capturedFiles.insert(pxfc->pwzFile).second)
+                if (capturedFiles.insert(fileKey).second)
                 {
                     hr = ScheduleFileRollback(pxfc->pwzFile, &pwzRollbackCustomActionData, true);
                     ExitOnFailure(hr, "failed to schedule rollback for file: %ls", pxfc->pwzFile);
@@ -239,7 +295,7 @@ static UINT SchedJsonFileCore(
                 // RestoreJsonFileBackup consumes (deletes) the backup file; capture it too so a
                 // failed uninstall restores the backup file for a future uninstall.
                 std::wstring backupPath = JsonBackupPath(pxfc->pwzFile, pxfc->pwzBackupSuffix);
-                if (capturedFiles.insert(backupPath).second)
+                if (capturedFiles.insert(NormalizeSchedulerPathKey(backupPath.c_str())).second)
                 {
                     hr = ScheduleFileRollback(backupPath.c_str(), &pwzRollbackCustomActionData, false);
                     ExitOnFailure(hr, "failed to schedule rollback for backup file: %ls", backupPath.c_str());
@@ -248,7 +304,7 @@ static UINT SchedJsonFileCore(
                 }
             }
 
-            int iRestoreFlags = (1 << FLAG_RESTOREBACKUP) | (sensitiveFiles.count(pxfc->pwzFile) ? (1 << FLAG_SENSITIVE) : 0);
+            int iRestoreFlags = (1 << FLAG_RESTOREBACKUP) | (sensitiveFiles.count(fileKey) ? (1 << FLAG_SENSITIVE) : 0);
             hr = WcaWriteIntegerToCaData(iRestoreFlags, &pwzCustomActionData);
             ExitOnFailure(hr, "failed to write restore flags to custom action data")
             hr = WcaWriteStringToCaData(pxfc->pwzFile, &pwzCustomActionData);
@@ -278,27 +334,33 @@ static UINT SchedJsonFileCore(
     for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
     {
         std::bitset<32> flags(pxfc->iJsonFlags);
-        if (flags.test(FLAG_CREATEBACKUP) && !flags.test(FLAG_READVALUE) &&
+        if (activeRows.count(pxfc) && flags.test(FLAG_CREATEBACKUP) && !flags.test(FLAG_READVALUE) &&
             JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
         {
-            backupFiles.emplace(pxfc->pwzFile, pxfc->pwzBackupSuffix ? pxfc->pwzBackupSuffix : L"");
+            backupFiles.emplace(NormalizeSchedulerPathKey(pxfc->pwzFile), pxfc->pwzBackupSuffix ? pxfc->pwzBackupSuffix : L"");
         }
     }
 
     // loop through all the json configurations
     for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
     {
-        // Only rows timed for this phase whose component is making the matching transition.
-        if (JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
+        // Only rows timed for this phase whose component is making the matching transition
+        // and whose optional row-level Condition evaluated to true.
+        if (activeRows.count(pxfc) && JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
         {
             std::bitset<32> flags(pxfc->iJsonFlags);
             int iRecordFlags = pxfc->iJsonFlags;
             LPCWSTR wzBackupSuffix = pxfc->pwzBackupSuffix ? pxfc->pwzBackupSuffix : L"";
-            auto backup = backupFiles.find(pxfc->pwzFile);
+            std::wstring fileKey = NormalizeSchedulerPathKey(pxfc->pwzFile);
+            auto backup = backupFiles.find(fileKey);
             if (backup != backupFiles.end())
             {
                 iRecordFlags |= 1 << FLAG_CREATEBACKUP;
                 wzBackupSuffix = backup->second.c_str();
+            }
+            if (sensitiveFiles.count(fileKey))
+            {
+                iRecordFlags |= 1 << FLAG_FILESENSITIVE;
             }
 
             // readValue is handled by the immediate ReadValueJsonFile action, not the deferred one.
@@ -326,9 +388,9 @@ static UINT SchedJsonFileCore(
 
             // Schedule rollback for this file if we haven't already. A dry run writes nothing, so
             // there is nothing to roll back (and capturing every file would be wasted work).
-            if (!(iOptions & JSON_OPTION_DRYRUN) && capturedFiles.insert(pxfc->pwzFile).second)
+            if (!(iOptions & JSON_OPTION_DRYRUN) && capturedFiles.insert(fileKey).second)
             {
-                bool fDeleteIfMissing = createFiles.count(pxfc->pwzFile) > 0;
+                bool fDeleteIfMissing = createFiles.count(fileKey) > 0;
                 hr = ScheduleFileRollback(pxfc->pwzFile, &pwzRollbackCustomActionData, fDeleteIfMissing);
                 ExitOnFailure(hr, "failed to schedule rollback for file: %ls", pxfc->pwzFile);
 
@@ -339,7 +401,7 @@ static UINT SchedJsonFileCore(
                 if (backup != backupFiles.end())
                 {
                     std::wstring backupPath = JsonBackupPath(pxfc->pwzFile, wzBackupSuffix);
-                    if (capturedFiles.insert(backupPath).second)
+                    if (capturedFiles.insert(NormalizeSchedulerPathKey(backupPath.c_str())).second)
                     {
                         hr = ScheduleFileRollback(backupPath.c_str(), &pwzRollbackCustomActionData, true);
                         ExitOnFailure(hr, "failed to schedule rollback for backup file: %ls", backupPath.c_str());

@@ -1,0 +1,53 @@
+# Syncs wiki/*.md from the repository to the GitHub Wiki (hegsie/WixJsonFileExtension.wiki.git).
+# Note: The GitHub Wiki must be enabled and initialized with at least one page in the GitHub UI
+# before the .wiki.git remote exists.
+name: Sync Wiki
+
+on:
+  push:
+    branches: [ "main" ]
+    paths: [ "wiki/**", ".github/workflows/sync-wiki.yml" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-wiki
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Sync wiki/ to GitHub Wiki
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WIKI_REPO: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.wiki.git
+        run: |
+          set -euo pipefail
+
+          if ! git ls-remote "$WIKI_REPO" >/dev/null 2>&1; then
+            echo "::warning::GitHub Wiki repository '${{ github.repository }}.wiki.git' does not exist or is not initialized yet. Enable Wiki in Repository Settings and create the initial Home page once, then re-run this workflow."
+            exit 0
+          fi
+
+          git clone "$WIKI_REPO" _wiki_checkout
+          find _wiki_checkout -maxdepth 1 -type f -name '*.md' -delete
+          cp wiki/*.md _wiki_checkout/
+
+          cd _wiki_checkout
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Wiki is already up to date."
+            exit 0
+          fi
+
+          git commit -m "Sync wiki from ${{ github.sha }}"
+          git push origin HEAD

@@ -322,8 +322,14 @@ HRESULT UpdateJsonFile(
             }
 
             // Check whether the target path exists using the syntax appropriate to the action.
+            // Merge actions treat "" and "/" as the document root (matching MergeJsonPath.cpp).
             bool pathExists;
-            if (fPointer)
+            if ((flags.test(FLAG_MERGEJSON) || flags.test(FLAG_MERGEFILE)) &&
+                (elementPath.empty() || elementPath == "/"))
+            {
+                pathExists = true;
+            }
+            else if (fPointer)
             {
                 pathExists = jsonpointer::contains(j, elementPath);
             }
@@ -359,9 +365,10 @@ HRESULT UpdateJsonFile(
     try
     {
         bool create = flags.test(FLAG_CREATEVALUE);
+        bool createIfMissing = flags.test(FLAG_CREATEIFMISSING);
         if (flags.test(FLAG_SETVALUE) || create) {
-            WcaLog(LOGMSG_VERBOSE, "Setting JSON value (create=%s)", create ? "true" : "false");
-            hr = SetJsonPathValue(wzFile, elementPath, wzValue, create, iValueType, wzCulture, fSensitive);
+            WcaLog(LOGMSG_VERBOSE, "Setting JSON value (create=%s, createIfMissing=%s)", create ? "true" : "false", createIfMissing ? "true" : "false");
+            hr = SetJsonPathValue(wzFile, elementPath, wzValue, create, iValueType, wzCulture, fSensitive, createIfMissing);
         }
         else if (flags.test(FLAG_DELETEVALUE)) {
             WcaLog(LOGMSG_VERBOSE, "Deleting JSON value");
@@ -418,7 +425,7 @@ HRESULT UpdateJsonFile(
         flags.test(FLAG_VALIDATESCHEMA) && wzSchemaFile != NULL && L'\0' != *wzSchemaFile)
     {
         WcaLog(LOGMSG_VERBOSE, "Validating JSON against schema: %ls", wzSchemaFile);
-        hr = ValidateJsonSchema(wzFile, wzSchemaFile, fSensitive);
+        hr = ValidateJsonSchema(wzFile, wzSchemaFile, fMaskSnapshots, pTrace ? &pTrace->schemaViolations : NULL);
         if (FAILED(hr))
         {
             WcaLog(LOGMSG_STANDARD, "Schema validation failed");

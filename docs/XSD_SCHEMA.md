@@ -84,10 +84,12 @@ Action (default: "setValue")
 The action to perform on the JSON file. Default is 'setValue'.
 Choose from: readValue, setValue, deleteValue, replaceJsonValue, 
 createJsonPointerValue, appendArray, insertArray, removeArrayElement, 
-distinctValues.
+distinctValues, mergeJson, mergeFile.
 ```
 
 ### Composite Elements
+
+The schema defines four composite elements (`AppSettings`, `ConnectionString`, `LoggingLevel`, and `PreserveSettings`) plus `JsonTransaction` for grouping and inheriting defaults (`File`, `SchemaFile`, `CreateBackup`, `BackupSuffix`, `RestoreOnUninstall`, `On`, `Sensitive`, `OnlyIfExists`, `OnlyIfNotExists`, `AllowComments`, `CreateFile`, `CreateIfMissing`, `Condition`).
 
 High-level elements with simplified syntax:
 

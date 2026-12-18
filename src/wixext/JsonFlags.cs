@@ -29,6 +29,8 @@
 		// AllowComments="yes": strip // and /* */ comments and trailing commas before parsing.
 		AllowComments = 262144,
 		// CreateFile="yes": initialize a missing target JSON file before applying write operations.
-		CreateFile = 524288
+		CreateFile = 524288,
+		// CreateIfMissing="yes": create missing intermediate objects on deterministic setValue JSONPath.
+		CreateIfMissing = 1048576
 	}
 }

@@ -60,6 +60,67 @@ std::wstring NormalizeWindowsPath(__in_z LPCWSTR wzPath)
     return path;
 }
 
+// Canonical case- and separator-insensitive key for comparing Windows file paths across
+// scheduler and deferred-execution maps/sets (e.g. C:\Config\a.json == c:/config/./a.json).
+std::wstring NormalizePathKey(__in_z LPCWSTR wzPath)
+{
+    if (NULL == wzPath || L'\0' == *wzPath)
+    {
+        return L"";
+    }
+
+    std::wstring path(wzPath);
+    for (wchar_t& ch : path)
+    {
+        if (ch == L'/')
+        {
+            ch = L'\\';
+        }
+    }
+
+    if (path.size() >= 8 && 0 == _wcsnicmp(path.c_str(), L"\\\\?\\UNC\\", 8))
+    {
+        path = L"\\\\" + path.substr(8);
+    }
+    else if (path.rfind(L"\\\\?\\", 0) == 0)
+    {
+        path = path.substr(4);
+    }
+
+    std::wstring normalized = fs::path(path).lexically_normal().wstring();
+    if (!normalized.empty())
+    {
+        int cch = ::LCMapStringEx(
+            LOCALE_NAME_INVARIANT,
+            LCMAP_UPPERCASE,
+            normalized.c_str(),
+            static_cast<int>(normalized.size()),
+            nullptr,
+            0,
+            nullptr,
+            nullptr,
+            0);
+        if (cch > 0)
+        {
+            std::wstring folded(static_cast<size_t>(cch), L'\0');
+            if (::LCMapStringEx(
+                    LOCALE_NAME_INVARIANT,
+                    LCMAP_UPPERCASE,
+                    normalized.c_str(),
+                    static_cast<int>(normalized.size()),
+                    &folded[0],
+                    cch,
+                    nullptr,
+                    nullptr,
+                    0) > 0)
+            {
+                return folded;
+            }
+        }
+    }
+    return normalized;
+}
+
 // Reads a JSON file's raw bytes with bounded retry on transient sharing violations, detects its
 // BOM/encoding (UTF-8, UTF-8 with BOM, UTF-16LE, UTF-16BE), and decodes the content to UTF-8.
 HRESULT ReadJsonTextUtf8(__in_z LPCWSTR wzFile, std::string& utf8Out, __out_opt eJsonEncoding* pEncoding)
@@ -337,14 +398,14 @@ static bool BatchMatchesFile(__in_z LPCWSTR wzFile)
     {
         return false;
     }
-    return 0 == _wcsicmp(NormalizeWindowsPath(wzFile).c_str(), g_pActiveJsonBatch->normPath.c_str());
+    return NormalizePathKey(wzFile) == g_pActiveJsonBatch->normPath;
 }
 
 ScopedJsonFileBatch::ScopedJsonFileBatch(__in_z LPCWSTR wzFile)
     : m_pState(new JsonFileBatchState())
 {
     m_pState->rawPath = wzFile ? wzFile : L"";
-    m_pState->normPath = NormalizeWindowsPath(wzFile);
+    m_pState->normPath = NormalizePathKey(wzFile);
     m_pState->prev = g_pActiveJsonBatch;
     g_pActiveJsonBatch = m_pState;
 }

@@ -27,7 +27,7 @@ namespace fs = std::filesystem;
 // Cost for progress bar calculations
 #define COST_JSONFILE 1000
 
-enum eJsonFileQuery { jfqId = 1, jfqFile, jfqElementPath, jfqValue, jfqDefaultValue, jfqFlags, jfqComponent, jfqProperty, jfqCompAttributes, jfqIndex, jfqSchemaFile, jfqOn, jfqBackupSuffix, jfqValueType, jfqCulture };
+enum eJsonFileQuery { jfqId = 1, jfqFile, jfqElementPath, jfqValue, jfqDefaultValue, jfqFlags, jfqComponent, jfqProperty, jfqCompAttributes, jfqIndex, jfqSchemaFile, jfqOn, jfqBackupSuffix, jfqValueType, jfqCulture, jfqCondition };
 
 // Values of the WixJsonFile.On column (bits, so both = install | uninstall). A null column is
 // treated as install, matching the compiler's default.
@@ -87,6 +87,8 @@ const int FLAG_MERGEJSON = 16;          // action: mergeJson (RFC 7396 JSON Merg
 const int FLAG_MERGEFILE = 17;          // action: mergeFile (RFC 7396 JSON Merge Patch from file path in Value)
 const int FLAG_ALLOWCOMMENTS = 18;      // modifier: AllowComments="yes" - strip // and /* */ comments and trailing commas on parse
 const int FLAG_CREATEFILE = 19;         // modifier: CreateFile="yes" - initialize missing target file with {} (or []) before transform
+const int FLAG_CREATEIFMISSING = 20;    // modifier: CreateIfMissing="yes" - create missing intermediate objects on deterministic setValue JSONPath
+const int FLAG_FILESENSITIVE = 21;      // internal deferred flag: target file has a Sensitive="yes" row (including readValue/other phase), mask snapshots
 
 const char* const JSON_SENSITIVE_MASK = "******";
 const wchar_t* const JSON_SENSITIVE_MASK_W = L"******";
@@ -165,6 +167,7 @@ struct JSON_FILE_CHANGE
     LPWSTR pwzBackupSuffix;
     int iValueType;
     LPWSTR pwzCulture;
+    LPWSTR pwzCondition;
 
     JSON_FILE_CHANGE* pxfcPrev;
     JSON_FILE_CHANGE* pxfcNext;
@@ -218,6 +221,7 @@ struct JSON_OPERATION_TRACE
     std::string before;   // serialized value(s) at ElementPath before the operation (see DescribeJsonAtPath)
     std::string after;    // ... and after it; empty when nothing was written
     std::string outcome;  // "applied", "skipped" (OnlyIfExists), "dry-run" or "failed"
+    std::vector<std::string> schemaViolations; // formatted schema validation log lines, if any
 };
 
 HRESULT UpdateJsonFile(
@@ -250,14 +254,15 @@ std::wstring JsonBackupPath(__in_z LPCWSTR wzFile, __in_z_opt LPCWSTR wzSuffix);
 HRESULT BackupJsonFile(__in_z LPCWSTR wzFile, __in_z_opt LPCWSTR wzSuffix, __out_opt bool* pfCreated);
 // Copies the backup back over the file and removes the backup; S_FALSE when there is no backup.
 HRESULT RestoreJsonFileBackup(__in_z LPCWSTR wzFile, __in_z_opt LPCWSTR wzSuffix, __out_opt bool* pfRestored);
-HRESULT SetJsonPathValue(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, bool createValue, int iValueType = jvtAuto, __in_z_opt LPCWSTR wzCulture = NULL, bool fSensitive = false);
+bool TryJsonPathToJsonPointer(const std::string& jsonPath, std::string& pointerOut);
+HRESULT SetJsonPathValue(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, bool createValue, int iValueType = jvtAuto, __in_z_opt LPCWSTR wzCulture = NULL, bool fSensitive = false, bool createIfMissing = false);
 HRESULT SetJsonPathObject(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, bool fSensitive = false);
 HRESULT DeleteJsonPath(__in_z LPCWSTR wzFile, const std::string& sElementPath);
 HRESULT AppendJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, int iValueType = jvtAuto, __in_z_opt LPCWSTR wzCulture = NULL, bool fSensitive = false);
 HRESULT InsertJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, int iIndex, int iValueType = jvtAuto, __in_z_opt LPCWSTR wzCulture = NULL, bool fSensitive = false);
 HRESULT RemoveJsonArrayElement(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, int iValueType = jvtAuto, __in_z_opt LPCWSTR wzCulture = NULL, bool fSensitive = false);
 HRESULT DistinctJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath);
-HRESULT ValidateJsonSchema(__in_z LPCWSTR wzFile, __in_z LPCWSTR wzSchemaFile, bool fSensitive = false);
+HRESULT ValidateJsonSchema(__in_z LPCWSTR wzFile, __in_z LPCWSTR wzSchemaFile, bool fSensitive = false, __out_opt std::vector<std::string>* pViolationLogs = NULL);
 
 std::string GetLastErrorAsString();
 HRESULT ReturnLastError(const std::string& action);
@@ -280,6 +285,7 @@ struct JSON_FILE_FORMAT
     eJsonEncoding encoding;  // original text encoding / BOM
 };
 std::wstring NormalizeWindowsPath(__in_z LPCWSTR wzPath);
+std::wstring NormalizePathKey(__in_z LPCWSTR wzPath);
 bool IsTransientFileLockError(DWORD dwError);
 HRESULT ReadJsonTextUtf8(__in_z LPCWSTR wzFile, std::string& utf8Out, __out_opt eJsonEncoding* pEncoding = NULL);
 std::string StripJsonCommentsAndTrailingCommas(const std::string& input);

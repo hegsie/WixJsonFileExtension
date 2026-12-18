@@ -698,5 +698,518 @@ namespace WixJsonFileExtension.Tests
             Assert.False(recorded.EncounteredError);
             Assert.Contains(recorded.Warnings, w => w.Id == (int)Hegsie.Wix.JsonExtension.WarningMessages.Ids.UnescapedBracketsInElementPath);
         }
+
+        [Fact]
+        public void CreateIfMissing_OnSetValue_SetsFlag()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "UpsertVal"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", "setValue"),
+                new XAttribute("ElementPath", "$.a.b.c"),
+                new XAttribute("Value", "42"),
+                new XAttribute("CreateIfMissing", "yes"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbol = Assert.Single(section.Symbols.OfType<JsonFileSymbol>());
+            Assert.True((symbol.Flags & (int)JsonFlags.SetValue) != 0);
+            Assert.True((symbol.Flags & (int)JsonFlags.CreateIfMissing) != 0);
+        }
+
+        [Fact]
+        public void CreateIfMissing_OnNonSetValue_ReportsError()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "BadUpsert"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", "deleteValue"),
+                new XAttribute("ElementPath", "$.a.b"),
+                new XAttribute("CreateIfMissing", "yes"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+
+            Assert.True(recorded.EncounteredError);
+        }
+
+        [Fact]
+        public void Condition_OnJsonFileAndInheritedViaTransaction()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var tx = new XElement(JsonNs + "JsonTransaction",
+                new XAttribute("Id", "TxCond"),
+                new XAttribute("File", "[#AppSettings]"),
+                new XAttribute("Condition", "ENABLE_FEATURE = 1"),
+                new XAttribute("CreateIfMissing", "yes"),
+                new XElement(JsonNs + "JsonFile",
+                    new XAttribute("Id", "ChildInherited"),
+                    new XAttribute("Action", "setValue"),
+                    new XAttribute("ElementPath", "$.a.b"),
+                    new XAttribute("Value", "true")),
+                new XElement(JsonNs + "JsonFile",
+                    new XAttribute("Id", "ChildOverride"),
+                    new XAttribute("Action", "setValue"),
+                    new XAttribute("ElementPath", "$.a.c"),
+                    new XAttribute("Value", "false"),
+                    new XAttribute("Condition", "OVERRIDE = 1")),
+                new XElement(JsonNs + "AppSettings",
+                    new XAttribute("Id", "ChildComposite"),
+                    new XAttribute("Key", "Env"),
+                    new XAttribute("Value", "Prod")));
+
+            compiler.ParseElement(intermediate, section, component, tx, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbols = section.Symbols.OfType<JsonFileSymbol>().ToList();
+            Assert.Equal(3, symbols.Count);
+            Assert.Equal("ENABLE_FEATURE = 1", symbols[0].Condition);
+            Assert.True((symbols[0].Flags & (int)JsonFlags.CreateIfMissing) != 0);
+            Assert.Equal("OVERRIDE = 1", symbols[1].Condition);
+            Assert.Equal("ENABLE_FEATURE = 1", symbols[2].Condition);
+        }
+
+        [Fact]
+        public void Sensitive_OnReadValue_IsAllowedAndWarnsWhenPropertyNotHidden()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            section.AddSymbol(new PropertySymbol(new SourceLineNumber("test.wxs", 1), new Identifier(AccessModifier.Section, "SECRET_TOKEN"))
+            {
+                Value = string.Empty
+            });
+
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "ReadSecret"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", "readValue"),
+                new XAttribute("ElementPath", "$.auth.token"),
+                new XAttribute("Property", "SECRET_TOKEN"),
+                new XAttribute("Sensitive", "yes"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+            var messaging = DispatchProxy.Create<IMessaging, CompilerProxy>();
+            ((CompilerProxy)(object)messaging).Recorded = recorded;
+            JsonWindowsInstallerBackendBinderExtension.ValidateSensitiveSymbols(section, messaging);
+
+            Assert.False(recorded.EncounteredError);
+            var symbol = Assert.Single(section.Symbols.OfType<JsonFileSymbol>());
+            Assert.True((symbol.Flags & (int)JsonFlags.ReadValue) != 0);
+            Assert.True((symbol.Flags & (int)JsonFlags.Sensitive) != 0);
+            Assert.Contains(recorded.Warnings, w => w.Id == (int)Hegsie.Wix.JsonExtension.WarningMessages.Ids.SensitivePropertyShouldBeHidden);
+        }
+
+        [Fact]
+        public void CreateIfMissing_WithOnlyIfExists_ReportsError()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "BadCombo"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", "setValue"),
+                new XAttribute("ElementPath", "$.a.b"),
+                new XAttribute("Value", "1"),
+                new XAttribute("CreateIfMissing", "yes"),
+                new XAttribute("OnlyIfExists", "yes"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+            Assert.True(recorded.EncounteredError);
+
+            var (compiler2, intermediate2, section2, recorded2) = CreateHarness();
+            var tx = new XElement(JsonNs + "JsonTransaction",
+                new XAttribute("Id", "BadTxCombo"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("CreateIfMissing", "yes"),
+                new XAttribute("OnlyIfExists", "yes"),
+                new XElement(JsonNs + "JsonFile",
+                    new XAttribute("Id", "Child"),
+                    new XAttribute("Action", "setValue"),
+                    new XAttribute("ElementPath", "$.a"),
+                    new XAttribute("Value", "1")));
+
+            compiler2.ParseElement(intermediate2, section2, component, tx, ComponentContext());
+            Assert.True(recorded2.EncounteredError);
+        }
+
+        [Fact]
+        public void JsonTransaction_CreateIfMissing_InheritedByLoggingLevelComposite()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var tx = new XElement(JsonNs + "JsonTransaction",
+                new XAttribute("Id", "TxLogUpsert"),
+                new XAttribute("File", "[#AppSettings]"),
+                new XAttribute("CreateIfMissing", "yes"),
+                new XElement(JsonNs + "LoggingLevel",
+                    new XAttribute("Id", "LogDef"),
+                    new XAttribute("Category", "Default"),
+                    new XAttribute("Level", "Warning")));
+
+            compiler.ParseElement(intermediate, section, component, tx, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbol = Assert.Single(section.Symbols.OfType<JsonFileSymbol>());
+            Assert.True((symbol.Flags & (int)JsonFlags.SetValue) != 0);
+            Assert.True((symbol.Flags & (int)JsonFlags.CreateIfMissing) != 0);
+        }
+
+        [Fact]
+        public void PreserveSettings_EmitsReadAndConditionalMergeSymbols()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "PreserveSettings",
+                new XAttribute("Id", "Custom"),
+                new XAttribute("File", "[#AppSettings]"),
+                new XAttribute("ElementPath", "$.CustomSettings"),
+                new XAttribute("Sequence", "15"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbols = section.Symbols.OfType<JsonFileSymbol>().ToList();
+            Assert.Equal(2, symbols.Count);
+
+            var readSym = symbols[0];
+            Assert.Equal("Custom_Read", readSym.Id.Id);
+            Assert.True((readSym.Flags & (int)JsonFlags.ReadValue) != 0);
+            Assert.True((readSym.Flags & (int)JsonFlags.OnlyIfExists) != 0);
+            Assert.StartsWith("WIXJSON_PRESERVE_CUSTOM_", readSym.Property);
+            Assert.Equal(15, readSym.Sequence);
+
+            var restoreSym = symbols[1];
+            Assert.Equal("Custom_Restore", restoreSym.Id.Id);
+            Assert.True((restoreSym.Flags & (int)JsonFlags.MergeJson) != 0);
+            Assert.Equal($"[{readSym.Property}]", restoreSym.Value);
+            Assert.Equal(readSym.Property, restoreSym.Condition);
+            Assert.Equal(15, restoreSym.Sequence);
+        }
+
+        [Fact]
+        public void PreserveSettings_InsideTransaction_InheritsDefaultsAndCustomAttributes()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var tx = new XElement(JsonNs + "JsonTransaction",
+                new XAttribute("Id", "TxPreserve"),
+                new XAttribute("File", "[#AppSettings]"),
+                new XAttribute("AllowComments", "yes"),
+                new XAttribute("Condition", "UPGRADING"),
+                new XElement(JsonNs + "PreserveSettings",
+                    new XAttribute("Id", "Auth"),
+                    new XAttribute("ElementPath", "$.Auth"),
+                    new XAttribute("Property", "SAVED_AUTH"),
+                    new XAttribute("Sensitive", "yes")));
+
+            compiler.ParseElement(intermediate, section, component, tx, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbols = section.Symbols.OfType<JsonFileSymbol>().ToList();
+            Assert.Equal(2, symbols.Count);
+            Assert.True((symbols[0].Flags & (int)JsonFlags.AllowComments) != 0);
+            Assert.True((symbols[0].Flags & (int)JsonFlags.Sensitive) != 0);
+            Assert.Equal("SAVED_AUTH", symbols[0].Property);
+            Assert.True((symbols[1].Flags & (int)JsonFlags.AllowComments) != 0);
+            Assert.True((symbols[1].Flags & (int)JsonFlags.Sensitive) != 0);
+            Assert.Equal("(UPGRADING) AND SAVED_AUTH", symbols[1].Condition);
+        }
+
+        [Fact]
+        public void PreserveSettings_ExplicitCondition_CollisionResistance_Sequence_AndTxExistenceGuard()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+
+            // Explicit Condition must still guard with snapshot property, and standalone default sequence must match between Read and Restore.
+            var dotted = new XElement(JsonNs + "PreserveSettings",
+                new XAttribute("Id", "Auth.Config"),
+                new XAttribute("File", "[#AppSettings]"),
+                new XAttribute("ElementPath", "$.Auth"),
+                new XAttribute("Condition", "NOT Installed"));
+            var underscored = new XElement(JsonNs + "PreserveSettings",
+                new XAttribute("Id", "Auth_Config"),
+                new XAttribute("File", "[#AppSettings]"),
+                new XAttribute("ElementPath", "$.Auth2"));
+
+            compiler.ParseElement(intermediate, section, component, dotted, ComponentContext());
+            compiler.ParseElement(intermediate, section, component, underscored, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbols = section.Symbols.OfType<JsonFileSymbol>().ToList();
+            Assert.Equal(4, symbols.Count);
+            Assert.Equal(symbols[0].Sequence, symbols[1].Sequence);
+            Assert.Equal(symbols[0].Sequence + 1, symbols[2].Sequence);
+            Assert.Equal(symbols[2].Sequence, symbols[3].Sequence);
+            Assert.NotEqual(symbols[0].Property, symbols[2].Property);
+            Assert.Equal($"(NOT Installed) AND {symbols[0].Property}", symbols[1].Condition);
+
+            // Transaction OnlyIfExists should propagate to PreserveSettings restore symbol.
+            var (compiler2, intermediate2, section2, recorded2) = CreateHarness();
+            var tx = new XElement(JsonNs + "JsonTransaction",
+                new XAttribute("Id", "TxGuard"),
+                new XAttribute("File", "[#AppSettings]"),
+                new XAttribute("OnlyIfExists", "yes"),
+                new XElement(JsonNs + "PreserveSettings",
+                    new XAttribute("Id", "Guarded"),
+                    new XAttribute("ElementPath", "$.Guarded")));
+            compiler2.ParseElement(intermediate2, section2, component, tx, ComponentContext());
+            Assert.False(recorded2.EncounteredError);
+            var txSymbols = section2.Symbols.OfType<JsonFileSymbol>().ToList();
+            Assert.True((txSymbols[1].Flags & (int)JsonFlags.OnlyIfExists) != 0);
+        }
+
+        [Fact]
+        public void JsonTransaction_CreateIfMissing_OnlyInheritedBySetValueChildren()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var tx = new XElement(JsonNs + "JsonTransaction",
+                new XAttribute("Id", "TxMixed"),
+                new XAttribute("File", "[#AppSettings]"),
+                new XAttribute("CreateIfMissing", "yes"),
+                new XElement(JsonNs + "JsonFile",
+                    new XAttribute("Id", "SetRow"),
+                    new XAttribute("Action", "setValue"),
+                    new XAttribute("ElementPath", "$.a.b"),
+                    new XAttribute("Value", "1")),
+                new XElement(JsonNs + "JsonFile",
+                    new XAttribute("Id", "DelRow"),
+                    new XAttribute("Action", "deleteValue"),
+                    new XAttribute("ElementPath", "$.old")));
+
+            compiler.ParseElement(intermediate, section, component, tx, ComponentContext());
+            Assert.False(recorded.EncounteredError);
+            var symbols = section.Symbols.OfType<JsonFileSymbol>().ToList();
+            Assert.Equal(2, symbols.Count);
+            Assert.True((symbols[0].Flags & (int)JsonFlags.CreateIfMissing) != 0);
+            Assert.True((symbols[1].Flags & (int)JsonFlags.CreateIfMissing) == 0);
+        }
+
+        [Fact]
+        public void Sensitive_DefaultValuePropertyReference_WarnsEvenWhenUnformatted()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            section.AddSymbol(new PropertySymbol(new SourceLineNumber("test.wxs", 1), new Identifier(AccessModifier.Section, "DEST_SECRET"))
+            {
+                Value = string.Empty
+            });
+            section.AddSymbol(new WixPropertySymbol(new SourceLineNumber("test.wxs", 1), new Identifier(AccessModifier.Section, "DEST_SECRET"))
+            {
+                PropertyRef = "DEST_SECRET",
+                Hidden = true
+            });
+            section.AddSymbol(new PropertySymbol(new SourceLineNumber("test.wxs", 2), new Identifier(AccessModifier.Section, "FALLBACK_SECRET"))
+            {
+                Value = string.Empty
+            });
+
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "ReadWithFallback"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", "readValue"),
+                new XAttribute("ElementPath", "$.auth.token"),
+                new XAttribute("Property", "DEST_SECRET"),
+                new XAttribute("DefaultValue", "[FALLBACK_SECRET]"),
+                new XAttribute("Formatted", "no"),
+                new XAttribute("Sensitive", "yes"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+            var messaging = DispatchProxy.Create<IMessaging, CompilerProxy>();
+            ((CompilerProxy)(object)messaging).Recorded = recorded;
+            JsonWindowsInstallerBackendBinderExtension.ValidateSensitiveSymbols(section, messaging);
+
+            Assert.Contains(recorded.Warnings, w => w.Id == (int)Hegsie.Wix.JsonExtension.WarningMessages.Ids.SensitivePropertyShouldBeHidden);
+        }
+
+        [Fact]
+        public void PreserveSettings_SensitiveAutoProperty_EmitsHiddenWixPropertySymbol()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "PreserveSettings",
+                new XAttribute("Id", "Secrets"),
+                new XAttribute("File", "[#AppSettings]"),
+                new XAttribute("ElementPath", "$.Secrets"),
+                new XAttribute("Sensitive", "yes"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+
+            var hiddenProp = Assert.Single(section.Symbols.OfType<WixPropertySymbol>());
+            Assert.StartsWith("WIXJSON_PRESERVE_SECRETS_", hiddenProp.PropertyRef);
+            Assert.True(hiddenProp.Hidden);
+
+            var messaging = DispatchProxy.Create<IMessaging, CompilerProxy>();
+            ((CompilerProxy)(object)messaging).Recorded = recorded;
+            JsonWindowsInstallerBackendBinderExtension.ValidateSensitiveSymbols(section, messaging);
+            Assert.DoesNotContain(recorded.Warnings, w => w.Id == (int)Hegsie.Wix.JsonExtension.WarningMessages.Ids.SensitivePropertyShouldBeHidden);
+
+            // Existing user-declared WixPropertySymbol for an uppercase auto-generated property must not be duplicated.
+            var (c2, i2, s2, r2) = CreateHarness();
+            s2.AddSymbol(new WixPropertySymbol(new SourceLineNumber("test.wxs", 1), new Identifier(AccessModifier.Section, "WIXJSON_PRESERVE_PREDECLARED"))
+            {
+                PropertyRef = "WIXJSON_PRESERVE_PREDECLARED",
+                Hidden = true
+            });
+            c2.ParseElement(i2, s2, component,
+                new XElement(JsonNs + "PreserveSettings",
+                    new XAttribute("Id", "PREDECLARED"),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("ElementPath", "$.Secrets"),
+                    new XAttribute("Sensitive", "yes")),
+                ComponentContext());
+            Assert.False(r2.EncounteredError);
+            Assert.Single(s2.Symbols.OfType<WixPropertySymbol>());
+        }
+
+        [Fact]
+        public void PreserveSettings_CaseDistinctIds_AndIncompatibleTransactionDefaults()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+
+            compiler.ParseElement(intermediate, section, component,
+                new XElement(JsonNs + "PreserveSettings",
+                    new XAttribute("Id", "Config"),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("ElementPath", "$.a")),
+                ComponentContext());
+            compiler.ParseElement(intermediate, section, component,
+                new XElement(JsonNs + "PreserveSettings",
+                    new XAttribute("Id", "CONFIG"),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("ElementPath", "$.b")),
+                ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbols = section.Symbols.OfType<JsonFileSymbol>().ToList();
+            Assert.Equal(4, symbols.Count);
+            Assert.StartsWith("WIXJSON_PRESERVE_CONFIG_", symbols[0].Property);
+            Assert.Equal("WIXJSON_PRESERVE_CONFIG", symbols[2].Property);
+            Assert.NotEqual(symbols[0].Property, symbols[2].Property);
+
+            // Inherited OnlyIfNotExists="yes" must be rejected on PreserveSettings.
+            var (c2, i2, s2, r2) = CreateHarness();
+            c2.ParseElement(i2, s2, component,
+                new XElement(JsonNs + "JsonTransaction",
+                    new XAttribute("Id", "TxNotExists"),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("OnlyIfNotExists", "yes"),
+                    new XElement(JsonNs + "PreserveSettings",
+                        new XAttribute("Id", "P1"),
+                        new XAttribute("ElementPath", "$.a"))),
+                ComponentContext());
+            Assert.True(r2.EncounteredError);
+
+            // Inherited On="uninstall" and On="both" must be rejected on PreserveSettings.
+            foreach (var badOn in new[] { "uninstall", "both" })
+            {
+                var (c3, i3, s3, r3) = CreateHarness();
+                c3.ParseElement(i3, s3, component,
+                    new XElement(JsonNs + "JsonTransaction",
+                        new XAttribute("Id", "TxBadOn"),
+                        new XAttribute("File", "[#AppSettings]"),
+                        new XAttribute("On", badOn),
+                        new XElement(JsonNs + "PreserveSettings",
+                            new XAttribute("Id", "P2"),
+                            new XAttribute("ElementPath", "$.a"))),
+                    ComponentContext());
+                Assert.True(r3.EncounteredError);
+            }
+        }
+
+        [Fact]
+        public void LoggingLevel_DottedCategory_EmitsEscapedBracketSelector()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component", new XAttribute("Id", "C1"));
+
+            compiler.ParseElement(intermediate, section, component,
+                new XElement(JsonNs + "LoggingLevel",
+                    new XAttribute("Id", "LogAspNet"),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("Category", "Microsoft.AspNetCore"),
+                    new XAttribute("Level", "Warning")),
+                ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbol = Assert.Single(section.Symbols.OfType<JsonFileSymbol>());
+            Assert.Equal(@"$.Logging.LogLevel[\[]'Microsoft.AspNetCore'[\]]", symbol.ElementPath);
+        }
+
+        [Fact]
+        public void AppSettings_CreateIfMissingNo_DoesNotInheritTransactionCreationFlags()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component", new XAttribute("Id", "C1"));
+
+            compiler.ParseElement(intermediate, section, component,
+                new XElement(JsonNs + "JsonTransaction",
+                    new XAttribute("Id", "TxCreate"),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("CreateIfMissing", "yes"),
+                    new XAttribute("CreateFile", "yes"),
+                    new XElement(JsonNs + "AppSettings",
+                        new XAttribute("Id", "AppNoCreate"),
+                        new XAttribute("Key", "Feature.Mode"),
+                        new XAttribute("Value", "Strict"),
+                        new XAttribute("CreateIfMissing", "no"))),
+                ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbol = Assert.Single(section.Symbols.OfType<JsonFileSymbol>());
+            Assert.NotEqual(0, symbol.Flags & (int)JsonFlags.SetValue);
+            Assert.NotEqual(0, symbol.Flags & (int)JsonFlags.OnlyIfExists);
+            Assert.Equal(0, symbol.Flags & (int)JsonFlags.CreateIfMissing);
+            Assert.Equal(0, symbol.Flags & (int)JsonFlags.CreateFile);
+        }
+
+        [Fact]
+        public void PreserveSettings_LongId_ProducesBoundedDistinctPrimaryKeys()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component", new XAttribute("Id", "C1"));
+            string longIdA = new string('A', 68) + "1";
+            string longIdB = new string('A', 68) + "2";
+
+            compiler.ParseElement(intermediate, section, component,
+                new XElement(JsonNs + "PreserveSettings",
+                    new XAttribute("Id", longIdA),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("ElementPath", "$.a")),
+                ComponentContext());
+            compiler.ParseElement(intermediate, section, component,
+                new XElement(JsonNs + "PreserveSettings",
+                    new XAttribute("Id", longIdB),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("ElementPath", "$.b")),
+                ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbols = section.Symbols.OfType<JsonFileSymbol>().ToList();
+            Assert.Equal(4, symbols.Count);
+            Assert.All(symbols, s => Assert.True(s.Id.Id.Length <= 72, $"Row id '{s.Id.Id}' exceeded 72 chars"));
+            Assert.Equal(4, symbols.Select(s => s.Id.Id).Distinct().Count());
+        }
+
+        [Fact]
+        public void FlagsColumnDefinition_AllowsHighBitFlags()
+        {
+            var flagsCol = System.Array.Find(JsonFileTableDefinitions.JsonFile.Columns, c => c.Name == "Flags");
+            Assert.NotNull(flagsCol);
+            Assert.True(flagsCol.MaxValue >= (int)JsonFlags.CreateIfMissing);
+            Assert.Contains(JsonFileTableDefinitions.JsonFile.Columns, c => c.Name == "Condition");
+
+            var propertyCol = System.Array.Find(JsonFileTableDefinitions.JsonFile.Columns, c => c.Name == "Property");
+            Assert.NotNull(propertyCol);
+            Assert.Equal(WixToolset.Data.WindowsInstaller.ColumnCategory.Identifier, propertyCol.Category);
+            Assert.Equal(WixToolset.Data.WindowsInstaller.ColumnModularizeType.Column, propertyCol.ModularizeType);
+        }
     }
 }

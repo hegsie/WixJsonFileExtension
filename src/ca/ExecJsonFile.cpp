@@ -23,9 +23,7 @@ struct DeferredJsonRecord
 
 static std::wstring NormalizeKey(const std::wstring& path)
 {
-    std::wstring key = NormalizeWindowsPath(path.c_str());
-    std::transform(key.begin(), key.end(), key.begin(), [](wchar_t ch) { return static_cast<wchar_t>(::towlower(ch)); });
-    return key;
+    return NormalizePathKey(path.c_str());
 }
 
 static void EmitLocalizedMsiError(HRESULT hr, const std::wstring& file, const std::wstring& elementPath)
@@ -205,7 +203,7 @@ extern "C" UINT WINAPI ExecJsonFile(
         rec.culture = sczCulture ? sczCulture : L"";
         rec.isRestore = 0 != (iFlags & (1 << FLAG_RESTOREBACKUP)) && 0 == (iFlags & ((1 << FLAG_RESTOREBACKUP) - 1));
 
-        if (IsSensitiveFlags(rec.flags) && !rec.file.empty())
+        if ((IsSensitiveFlags(rec.flags) || 0 != (rec.flags & (1 << FLAG_FILESENSITIVE))) && !rec.file.empty())
         {
             sensitiveFiles.insert(NormalizeKey(rec.file));
         }
