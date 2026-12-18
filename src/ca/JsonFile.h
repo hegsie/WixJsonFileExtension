@@ -82,6 +82,7 @@ const int FLAG_RESTOREBACKUP = 12;      // modifier on authored rows: restore th
                                         // Alone, it marks a synthesized restore record in the deferred data.
 const int FLAG_RAWVALUE = 13;           // modifier: Formatted="no" - Value is taken literally, not MSI-formatted
 const int FLAG_SENSITIVE = 14;          // modifier: Sensitive="yes" - mask Value and before/after snapshots in logs
+const int FLAG_ONLYIFNOTEXISTS = 15;    // modifier: OnlyIfNotExists="yes" - skip write when path already exists
 
 const char* const JSON_SENSITIVE_MASK = "******";
 const wchar_t* const JSON_SENSITIVE_MASK_W = L"******";
@@ -138,7 +139,7 @@ struct JSON_FILE_CHANGE
     INSTALLSTATE isInstalled;
     INSTALLSTATE isAction;
 
-    WCHAR wzFile[MAX_PATH];
+    LPWSTR pwzFile;
     LPWSTR pwzElementPath;
     LPWSTR pwzValue;
     LPWSTR pwzDefaultValue;
@@ -221,18 +222,33 @@ HRESULT ValidateJsonSchema(__in_z LPCWSTR wzFile, __in_z LPCWSTR wzSchemaFile, b
 std::string GetLastErrorAsString();
 HRESULT ReturnLastError(const std::string& action);
 
+// Text encoding detected from a JSON file's BOM (JsonWrite.cpp).
+enum eJsonEncoding
+{
+    jeUtf8 = 0,
+    jeUtf8Bom = 1,
+    jeUtf16Le = 2,
+    jeUtf16Be = 3
+};
+
 // Formatting conventions of a JSON file, detected from its current content (JsonWrite.cpp).
 struct JSON_FILE_FORMAT
 {
     std::string indent;      // indentation unit: e.g. "\t", "  " or "    "
     bool crlf;               // CRLF line endings (else LF)
     bool trailingNewline;    // file ends with a newline
+    eJsonEncoding encoding;  // original text encoding / BOM
 };
+std::wstring NormalizeWindowsPath(__in_z LPCWSTR wzPath);
+bool IsTransientFileLockError(DWORD dwError);
+HRESULT ReadJsonTextUtf8(__in_z LPCWSTR wzFile, std::string& utf8Out, __out_opt eJsonEncoding* pEncoding = NULL);
+HRESULT ReadJsonDocument(__in_z LPCWSTR wzFile, json& out);
 JSON_FILE_FORMAT DetectJsonFileFormat(__in_z LPCWSTR wzFile);
 std::string SerializeJson(const json& j, const JSON_FILE_FORMAT& format);
+std::string EncodeJsonBytes(const std::string& utf8Text, eJsonEncoding encoding);
 
 // Atomically serializes and writes a JSON document to a file (temp file + replace), keeping the
-// existing file's indentation, line endings and trailing newline.
+// existing file's indentation, line endings, trailing newline and encoding/BOM.
 HRESULT WriteJsonOutput(__in_z LPCWSTR wzFile, const json& j);
 // Converts an authored value to a typed JSON value; preserves string type when replacing a string.
 json MakeJsonValue(const std::string& valueUtf8, const json* pExisting);

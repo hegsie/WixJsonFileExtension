@@ -64,6 +64,13 @@ namespace Hegsie.Wix.JsonExtension
 				elementName, attributeName, value);
 		}
 
+		public static Message SensitivePropertyShouldBeHidden(SourceLineNumber sourceLineNumbers, string elementName, string propertyName)
+		{
+			return Message(sourceLineNumbers, Ids.SensitivePropertyShouldBeHidden,
+				"The {0} element has Sensitive='yes' and references property '[{1}]', which is not declared with Hidden='yes' in this section. Mark the Property with Hidden='yes' so Windows Installer does not log its value.",
+				elementName, propertyName);
+		}
+
 		private static Message Message(SourceLineNumber sourceLineNumber, Ids id, string format, params object[] args)
 		{
 			return new Message(sourceLineNumber, MessageLevel.Warning, (int)id, format, args);
@@ -79,6 +86,7 @@ namespace Hegsie.Wix.JsonExtension
 			InvalidJsonPathSyntax = 7005,
 			UnmatchedBracketsInElementPath = 7006,
 			InvalidPropertyNameCharacters = 7007,
+			SensitivePropertyShouldBeHidden = 7008,
 		}
 	}
 }

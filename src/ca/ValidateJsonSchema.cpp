@@ -28,39 +28,37 @@ HRESULT ValidateJsonSchema(__in_z LPCWSTR wzFile, __in_z LPCWSTR wzSchemaFile, b
         }
 
         // Check if both files exist
-        if (!fs::exists(fs::path(wzFile)))
+        std::wstring normFile = NormalizeWindowsPath(wzFile);
+        std::wstring normSchema = NormalizeWindowsPath(wzSchemaFile);
+        if (!fs::exists(fs::path(normFile)))
         {
             WcaLog(LOGMSG_STANDARD, "JSON file not found: %ls", wzFile);
             return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
         }
 
-        if (!fs::exists(fs::path(wzSchemaFile)))
+        if (!fs::exists(fs::path(normSchema)))
         {
             WcaLog(LOGMSG_STANDARD, "Schema file not found: %ls", wzSchemaFile);
             return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
         }
 
         WcaLog(LOGMSG_STANDARD, "Loading JSON file: %ls", wzFile);
-        std::ifstream jsonIs{ fs::path(wzFile) };
-        if (!jsonIs.is_open())
+        json jsonData;
+        HRESULT hrRead = ReadJsonDocument(wzFile, jsonData);
+        if (FAILED(hrRead))
         {
-            WcaLog(LOGMSG_STANDARD, "Failed to open JSON file: %ls", wzFile);
-            return HRESULT_FROM_WIN32(ERROR_OPEN_FAILED);
+            WcaLog(LOGMSG_STANDARD, "Failed to open JSON file: %ls (hr=0x%08X)", wzFile, static_cast<unsigned int>(hrRead));
+            return hrRead;
         }
-
-        json jsonData = json::parse(jsonIs);
-        jsonIs.close();
 
         WcaLog(LOGMSG_STANDARD, "Loading schema file: %ls", wzSchemaFile);
-        std::ifstream schemaIs{ fs::path(wzSchemaFile) };
-        if (!schemaIs.is_open())
+        json schemaData;
+        hrRead = ReadJsonDocument(wzSchemaFile, schemaData);
+        if (FAILED(hrRead))
         {
-            WcaLog(LOGMSG_STANDARD, "Failed to open schema file: %ls", wzSchemaFile);
-            return HRESULT_FROM_WIN32(ERROR_OPEN_FAILED);
+            WcaLog(LOGMSG_STANDARD, "Failed to open schema file: %ls (hr=0x%08X)", wzSchemaFile, static_cast<unsigned int>(hrRead));
+            return hrRead;
         }
-
-        json schemaData = json::parse(schemaIs);
-        schemaIs.close();
 
         WcaLog(LOGMSG_STANDARD, "Validating JSON against schema");
 

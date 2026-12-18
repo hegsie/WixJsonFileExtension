@@ -20,6 +20,8 @@
 		// Formatted="no": the custom action reads Value literally instead of MSI-formatting it.
 		RawValue = 8192,
 		// Sensitive="yes": mask Value and before/after snapshots in MSI and transform logs.
-		Sensitive = 16384
+		Sensitive = 16384,
+		// OnlyIfNotExists="yes": skip write operations when the target path already exists.
+		OnlyIfNotExists = 32768
 	}
 }

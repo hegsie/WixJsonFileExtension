@@ -20,20 +20,15 @@ HRESULT DeleteJsonPath(__in_z LPCWSTR wzFile, const std::string& sElementPath)
 
         HRESULT hr = S_OK;
 
-        if (fs::exists(fs::path(wzFile))) {
+        std::wstring normFile = NormalizeWindowsPath(wzFile);
+        if (fs::exists(fs::path(normFile))) {
             json j;
-            SetLastError(0);
-            std::ifstream is{ fs::path(wzFile) };
-
-            if (!is.is_open())
+            hr = ReadJsonDocument(wzFile, j);
+            if (FAILED(hr))
             {
-                WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - Failed to open file stream for '%ls'", wzFile);
-                hr = ReturnLastError("Opening the file stream");
-                return FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_OPEN_FAILED);
+                WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - Failed to open file stream for '%ls' (hr=0x%08X)", wzFile, static_cast<unsigned int>(hr));
+                return hr;
             }
-
-            is >> j;
-            is.close();
 
             auto expr = jsonpath::make_expression<json>(sElementPath);
             std::vector<jsonpath::json_location> locations = expr.select_paths(j,

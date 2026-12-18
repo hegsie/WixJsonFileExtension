@@ -33,8 +33,9 @@ static int Usage()
         L"  --culture <name>   culture for --type number/date, e.g. de-DE (default: invariant)\n"
         L"  --index <n>        insertArray position (-1 appends)\n"
         L"  --schema <file>    validate the file against this JSON schema after the operation\n"
-        L"  --only-if-exists   skip the operation when elementPath does not exist (OnlyIfExists=\"yes\")\n"
-        L"  --sensitive        mask value and before/after snapshots as '******' (Sensitive=\"yes\")\n"
+        L"  --only-if-exists      skip the operation when elementPath does not exist (OnlyIfExists=\"yes\")\n"
+        L"  --only-if-not-exists  skip the operation when elementPath already exists (OnlyIfNotExists=\"yes\")\n"
+        L"  --sensitive           mask value and before/after snapshots as '******' (Sensitive=\"yes\")\n"
         L"  --dry-run          report what would be done, write nothing (JSONEXT_DRYRUN=1)\n"
         L"  --quiet            print nothing but errors; rely on the exit code\n"
         L"\n"
@@ -79,15 +80,21 @@ static int ReadValue(const std::wstring& file, const std::wstring& elementPath, 
             return 1;
         }
 
-        if (!fs::exists(fs::path(file)))
+        std::wstring normFile = NormalizeWindowsPath(file.c_str());
+        if (!fs::exists(fs::path(normFile)))
         {
             if (!quiet) std::fwprintf(stderr, L"file not found, default applies: %ls\n", file.c_str());
             std::fwprintf(stdout, L"%ls\n", defaultValue.c_str());
             return 0;
         }
 
-        std::ifstream is{ fs::path(file) };
-        json j = json::parse(is);
+        json j;
+        HRESULT hrRead = ReadJsonDocument(file.c_str(), j);
+        if (FAILED(hrRead))
+        {
+            std::fwprintf(stderr, L"error: failed to read %ls (hr=0x%08X)\n", file.c_str(), static_cast<unsigned int>(hrRead));
+            return 1;
+        }
         json result = jsonpath::json_query(j, pathUtf8);
         if (result.empty())
         {
@@ -133,6 +140,7 @@ int wmain(int argc, wchar_t* argv[])
     int options = 0;
     int flags = 0;
     bool onlyIfExists = false;
+    bool onlyIfNotExists = false;
     bool sensitive = false;
     bool quiet = false;
 
@@ -176,6 +184,7 @@ int wmain(int argc, wchar_t* argv[])
         else if (opt == L"--schema" && next + 1 < argc) { schema = argv[++next]; }
         else if (opt == L"--default" && next + 1 < argc) { defaultValue = argv[++next]; }
         else if (opt == L"--only-if-exists") { onlyIfExists = true; }
+        else if (opt == L"--only-if-not-exists") { onlyIfNotExists = true; }
         else if (opt == L"--sensitive") { sensitive = true; }
         else if (opt == L"--dry-run") { options |= JSON_OPTION_DRYRUN; }
         else if (opt == L"--quiet") { quiet = true; }
@@ -201,7 +210,13 @@ int wmain(int argc, wchar_t* argv[])
         std::fwprintf(stderr, L"unknown action: %ls\n", action.c_str());
         return Usage();
     }
+    if (onlyIfExists && onlyIfNotExists)
+    {
+        std::fwprintf(stderr, L"--only-if-exists and --only-if-not-exists cannot be used together\n");
+        return 2;
+    }
     if (onlyIfExists) flags |= 1 << FLAG_ONLYIFEXISTS;
+    if (onlyIfNotExists) flags |= 1 << FLAG_ONLYIFNOTEXISTS;
     if (sensitive) flags |= 1 << FLAG_SENSITIVE;
     if (!schema.empty()) flags |= 1 << FLAG_VALIDATESCHEMA;
 

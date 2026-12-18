@@ -342,6 +342,16 @@
           </xs:documentation>
         </xs:annotation>
       </xs:attribute>
+      <xs:attribute name="OnlyIfNotExists" type="wxs:YesNoTypeUnion" default="no">
+        <xs:annotation>
+          <xs:documentation>
+            When set to 'yes', the action is only performed if the ElementPath does not already exist in the JSON file.
+            If the path already exists, the operation is skipped without failing the install.
+            Useful for setting defaults during upgrades or repairs without overwriting user settings.
+            Mutually exclusive with OnlyIfExists="yes" and not supported on Action="readValue". Default is 'no'.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
       <xs:attribute name="Sensitive" type="wxs:YesNoTypeUnion" default="no">
         <xs:annotation>
           <xs:documentation>
@@ -369,28 +379,48 @@
       </xs:appinfo>
       <xs:documentation>
         Groups multiple related JSON file modifications under a single logical element for cleaner authoring
-        and easier management. All nested JsonFile elements will be executed in sequence order.
-        This is a convenience element that helps organize complex JSON manipulations.
+        and easier management. Supports JsonFile, AppSettings, ConnectionString, and LoggingLevel children
+        and provides inheritable default attributes (child attributes always win).
       </xs:documentation>
     </xs:annotation>
     <xs:complexType>
-      <xs:sequence>
-        <xs:element ref="JsonFile" minOccurs="1" maxOccurs="unbounded">
+      <xs:choice minOccurs="1" maxOccurs="unbounded">
+        <xs:element ref="JsonFile">
           <xs:annotation>
             <xs:documentation>
-              One or more JsonFile modifications to be performed as a logical group.
-              Each JsonFile element can have its own Sequence attribute to control order within the transaction.
+              A JsonFile modification performed as part of the transaction group.
             </xs:documentation>
           </xs:annotation>
         </xs:element>
-        <xs:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded">
+        <xs:element ref="AppSettings">
+          <xs:annotation>
+            <xs:documentation>
+              An AppSettings composite modification performed as part of the transaction group.
+            </xs:documentation>
+          </xs:annotation>
+        </xs:element>
+        <xs:element ref="ConnectionString">
+          <xs:annotation>
+            <xs:documentation>
+              A ConnectionString composite modification performed as part of the transaction group.
+            </xs:documentation>
+          </xs:annotation>
+        </xs:element>
+        <xs:element ref="LoggingLevel">
+          <xs:annotation>
+            <xs:documentation>
+              A LoggingLevel composite modification performed as part of the transaction group.
+            </xs:documentation>
+          </xs:annotation>
+        </xs:element>
+        <xs:any namespace="##other" processContents="lax">
           <xs:annotation>
             <xs:documentation>
               Extensibility point in the WiX XML Schema.
             </xs:documentation>
           </xs:annotation>
         </xs:any>
-      </xs:sequence>
+      </xs:choice>
       <xs:attribute name="Id" type="xs:string" use="required">
         <xs:annotation>
           <xs:documentation>
@@ -401,7 +431,7 @@
       <xs:attribute name="File" type="xs:string">
         <xs:annotation>
           <xs:documentation>
-            Optional default file path for all nested JsonFile elements that don't specify their own File attribute.
+            Optional default file path for all nested elements that don't specify their own File attribute.
             Can use file references like [#FileId] or formatted paths like [INSTALLFOLDER]config.json.
           </xs:documentation>
         </xs:annotation>
@@ -409,8 +439,71 @@
       <xs:attribute name="BaseSequence" type="wxs:Integer" default="1">
         <xs:annotation>
           <xs:documentation>
-            Base sequence number for this transaction. Nested JsonFile elements without explicit Sequence
+            Base sequence number for this transaction. Nested elements without explicit Sequence
             will be assigned sequential numbers starting from BaseSequence.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="SchemaFile" type="xs:string">
+        <xs:annotation>
+          <xs:documentation>
+            Optional default JSON Schema file path inherited by nested elements that don't specify SchemaFile.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="CreateBackup" type="wxs:YesNoTypeUnion">
+        <xs:annotation>
+          <xs:documentation>
+            Optional default CreateBackup setting inherited by nested elements.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="BackupSuffix" type="xs:string">
+        <xs:annotation>
+          <xs:documentation>
+            Optional default BackupSuffix inherited by nested elements when CreateBackup="yes".
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="RestoreOnUninstall" type="wxs:YesNoTypeUnion">
+        <xs:annotation>
+          <xs:documentation>
+            Optional default RestoreOnUninstall setting inherited by nested elements.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="On">
+        <xs:annotation>
+          <xs:documentation>
+            Optional default timing ('install', 'uninstall', or 'both') inherited by nested elements.
+          </xs:documentation>
+        </xs:annotation>
+        <xs:simpleType>
+          <xs:restriction base="xs:NMTOKEN">
+            <xs:enumeration value="install" />
+            <xs:enumeration value="uninstall" />
+            <xs:enumeration value="both" />
+          </xs:restriction>
+        </xs:simpleType>
+      </xs:attribute>
+      <xs:attribute name="Sensitive" type="wxs:YesNoTypeUnion">
+        <xs:annotation>
+          <xs:documentation>
+            Optional default Sensitive setting inherited by nested elements.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="OnlyIfExists" type="wxs:YesNoTypeUnion">
+        <xs:annotation>
+          <xs:documentation>
+            Optional default OnlyIfExists setting inherited by nested elements.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="OnlyIfNotExists" type="wxs:YesNoTypeUnion">
+        <xs:annotation>
+          <xs:documentation>
+            Optional default OnlyIfNotExists setting inherited by nested elements.
           </xs:documentation>
         </xs:annotation>
       </xs:attribute>
@@ -428,6 +521,7 @@
     <xs:annotation>
       <xs:appinfo>
         <xse:parent namespace="http://wixtoolset.org/schemas/v4/wxs" ref="Component" />
+        <xse:parent namespace="http://schemas.hegsie.com/wix/JsonExtension" ref="JsonTransaction" />
       </xs:appinfo>
       <xs:documentation>
         High-level element for configuring .NET application settings in appsettings.json files.
@@ -452,10 +546,11 @@
           </xs:documentation>
         </xs:annotation>
       </xs:attribute>
-      <xs:attribute name="File" type="xs:string" use="required">
+      <xs:attribute name="File" type="xs:string">
         <xs:annotation>
           <xs:documentation>
             Path to the appsettings.json file. Can use file references like [#FileId] or formatted paths.
+            Optional when nested inside a JsonTransaction that specifies File.
           </xs:documentation>
         </xs:annotation>
       </xs:attribute>
@@ -514,6 +609,7 @@
     <xs:annotation>
       <xs:appinfo>
         <xse:parent namespace="http://wixtoolset.org/schemas/v4/wxs" ref="Component" />
+        <xse:parent namespace="http://schemas.hegsie.com/wix/JsonExtension" ref="JsonTransaction" />
       </xs:appinfo>
       <xs:documentation>
         High-level element for configuring database connection strings in .NET configuration files.
@@ -538,10 +634,11 @@
           </xs:documentation>
         </xs:annotation>
       </xs:attribute>
-      <xs:attribute name="File" type="xs:string" use="required">
+      <xs:attribute name="File" type="xs:string">
         <xs:annotation>
           <xs:documentation>
             Path to the appsettings.json file. Can use file references like [#FileId] or formatted paths.
+            Optional when nested inside a JsonTransaction that specifies File.
           </xs:documentation>
         </xs:annotation>
       </xs:attribute>
@@ -593,6 +690,7 @@
     <xs:annotation>
       <xs:appinfo>
         <xse:parent namespace="http://wixtoolset.org/schemas/v4/wxs" ref="Component" />
+        <xse:parent namespace="http://schemas.hegsie.com/wix/JsonExtension" ref="JsonTransaction" />
       </xs:appinfo>
       <xs:documentation>
         High-level element for configuring logging levels in .NET configuration files.
@@ -617,10 +715,11 @@
           </xs:documentation>
         </xs:annotation>
       </xs:attribute>
-      <xs:attribute name="File" type="xs:string" use="required">
+      <xs:attribute name="File" type="xs:string">
         <xs:annotation>
           <xs:documentation>
             Path to the appsettings.json file. Can use file references like [#FileId] or formatted paths.
+            Optional when nested inside a JsonTransaction that specifies File.
           </xs:documentation>
         </xs:annotation>
       </xs:attribute>

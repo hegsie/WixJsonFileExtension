@@ -34,18 +34,15 @@ HRESULT InsertJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath, 
             return hr;
         }
 
-        if (fs::exists(fs::path(wzFile))) {
+        std::wstring normFile = NormalizeWindowsPath(wzFile);
+        if (fs::exists(fs::path(normFile))) {
             json j;
-            std::ifstream is{ fs::path(wzFile) };
-
-            if (!is.is_open())
+            hr = ReadJsonDocument(wzFile, j);
+            if (FAILED(hr))
             {
-                WcaLog(LOGMSG_STANDARD, "Failed to open file for reading: %ls", wzFile);
-                return HRESULT_FROM_WIN32(ERROR_OPEN_FAILED);
+                WcaLog(LOGMSG_STANDARD, "Failed to open file for reading: %ls (hr=0x%08X)", wzFile, static_cast<unsigned int>(hr));
+                return hr;
             }
-
-            is >> j;
-            is.close();
 
             // Query the array using JSONPath
             auto query = jsonpath::json_query(j, sElementPath);

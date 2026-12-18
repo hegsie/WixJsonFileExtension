@@ -26,21 +26,23 @@ HRESULT BackupJsonFile(__in_z LPCWSTR wzFile, __in_z_opt LPCWSTR wzSuffix, __out
 
     try
     {
+        std::wstring normFile = NormalizeWindowsPath(wzFile);
         std::wstring backup = JsonBackupPath(wzFile, wzSuffix);
+        std::wstring normBackup = NormalizeWindowsPath(backup.c_str());
 
-        if (!fs::exists(fs::path(wzFile)))
+        if (!fs::exists(fs::path(normFile)))
         {
             WcaLog(LOGMSG_STANDARD, "WixJsonFile: No backup of '%ls' taken - the file does not exist", wzFile);
             return S_FALSE;
         }
 
-        if (fs::exists(fs::path(backup)))
+        if (fs::exists(fs::path(normBackup)))
         {
             WcaLog(LOGMSG_STANDARD, "WixJsonFile: Backup '%ls' already exists; keeping it (it holds the file as it was before the first modification)", backup.c_str());
             return S_FALSE;
         }
 
-        if (!::CopyFileW(wzFile, backup.c_str(), TRUE))
+        if (!::CopyFileW(normFile.c_str(), normBackup.c_str(), TRUE))
         {
             DWORD dwError = ::GetLastError();
             WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - failed to back up '%ls' to '%ls' (error=%u)", wzFile, backup.c_str(), dwError);
@@ -69,16 +71,18 @@ HRESULT RestoreJsonFileBackup(__in_z LPCWSTR wzFile, __in_z_opt LPCWSTR wzSuffix
 
     try
     {
+        std::wstring normFile = NormalizeWindowsPath(wzFile);
         std::wstring backup = JsonBackupPath(wzFile, wzSuffix);
+        std::wstring normBackup = NormalizeWindowsPath(backup.c_str());
 
-        if (!fs::exists(fs::path(backup)))
+        if (!fs::exists(fs::path(normBackup)))
         {
             WcaLog(LOGMSG_STANDARD, "WixJsonFile: No backup '%ls' to restore over '%ls'", backup.c_str(), wzFile);
             return S_FALSE;
         }
 
         // Copy rather than move so a failure part-way leaves the backup in place.
-        if (!::CopyFileW(backup.c_str(), wzFile, FALSE))
+        if (!::CopyFileW(normBackup.c_str(), normFile.c_str(), FALSE))
         {
             DWORD dwError = ::GetLastError();
             WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - failed to restore '%ls' from '%ls' (error=%u)", wzFile, backup.c_str(), dwError);
@@ -86,7 +90,7 @@ HRESULT RestoreJsonFileBackup(__in_z LPCWSTR wzFile, __in_z_opt LPCWSTR wzSuffix
         }
 
         std::error_code ec;
-        fs::remove(fs::path(backup), ec);
+        fs::remove(fs::path(normBackup), ec);
         if (ec)
         {
             WcaLog(LOGMSG_STANDARD, "WixJsonFile: Warning - restored '%ls' but could not remove backup '%ls': %s", wzFile, backup.c_str(), ec.message().c_str());

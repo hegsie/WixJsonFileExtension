@@ -91,6 +91,7 @@ namespace WixJsonFileExtension.Tests
             Assert.Equal(2048, (int)JsonFlags.CreateBackup);
             Assert.Equal(4096, (int)JsonFlags.RestoreOnUninstall);
             Assert.Equal(16384, (int)JsonFlags.Sensitive);
+            Assert.Equal(32768, (int)JsonFlags.OnlyIfNotExists);
             var all = System.Enum.GetValues(typeof(JsonFlags)).Cast<int>().ToArray();
             Assert.Equal(all.Length, all.Distinct().Count());
             Assert.All(all, v => Assert.Equal(1, System.Numerics.BitOperations.PopCount((uint)v)));
