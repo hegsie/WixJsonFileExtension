@@ -17,3 +17,4 @@
 - [CLI Tool (jsoncli)](CLI-Tool-jsoncli)
 - [Diagnostics, Dry Run, and Troubleshooting](Diagnostics-DryRun-and-Troubleshooting)
 - [Migration and Compatibility](Migration-and-Compatibility)
+- [Architecture and Building from Source](Architecture-and-Building-from-Source)

@@ -1125,6 +1125,25 @@ namespace WixJsonFileExtension.Tests
         }
 
         [Fact]
+        public void LoggingLevel_DottedCategory_EmitsEscapedBracketSelector()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component", new XAttribute("Id", "C1"));
+
+            compiler.ParseElement(intermediate, section, component,
+                new XElement(JsonNs + "LoggingLevel",
+                    new XAttribute("Id", "LogAspNet"),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("Category", "Microsoft.AspNetCore"),
+                    new XAttribute("Level", "Warning")),
+                ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbol = Assert.Single(section.Symbols.OfType<JsonFileSymbol>());
+            Assert.Equal(@"$.Logging.LogLevel[\[]'Microsoft.AspNetCore'[\]]", symbol.ElementPath);
+        }
+
+        [Fact]
         public void AppSettings_CreateIfMissingNo_DoesNotInheritTransactionCreationFlags()
         {
             var (compiler, intermediate, section, recorded) = CreateHarness();

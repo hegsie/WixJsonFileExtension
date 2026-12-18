@@ -141,8 +141,8 @@ Groups related `<Json:JsonFile>`, `<Json:AppSettings>`, `<Json:ConnectionString>
 | `OnlyIfExists` | `JsonFile`, `AppSettings` (when `CreateIfMissing="yes"`), `ConnectionString`, `LoggingLevel`, `PreserveSettings` restore | Mutually exclusive with `OnlyIfNotExists`, `CreateFile`, and `CreateIfMissing`. |
 | `OnlyIfNotExists` | `JsonFile` (except `readValue`), `AppSettings` (when `CreateIfMissing="yes"`), `ConnectionString`, `LoggingLevel` | Compile error if a `PreserveSettings` child is present. |
 | `AllowComments` | All children (including `PreserveSettings` read & restore rows) | Enables JSONC parsing. |
-| `CreateFile` | All write children (except `readValue`) | Initializes missing files with `{}` / `[]`. |
-| `CreateIfMissing` | **`JsonFile` with `Action="setValue"` and composite `setValue` rows only** | Silently ignored for non-`setValue` actions (e.g., `deleteValue`, `mergeJson`, `appendArray`). |
+| `CreateFile` | All write children (except `readValue` and `AppSettings` with `CreateIfMissing="no"`) | Initializes missing files with `{}` / `[]`. `AppSettings CreateIfMissing="no"` opts out of inherited `CreateFile`. |
+| `CreateIfMissing` | **`JsonFile` with `Action="setValue"` and composite `setValue` rows (`ConnectionString`, `LoggingLevel`)** | Silently ignored for non-`setValue` actions (e.g., `deleteValue`, `mergeJson`, `appendArray`). `AppSettings CreateIfMissing="no"` opts out of inherited `CreateIfMissing`. |
 | `Condition` | All children (`PreserveSettings` combines it as `(<Condition>) AND <Property>`) | Row-level MSI condition. |
 
 ```xml

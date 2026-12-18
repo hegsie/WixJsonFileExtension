@@ -76,3 +76,4 @@ Add the `Json` namespace and edit `appsettings.json` inside a `<Component>`:
 | [CLI Tool (jsoncli)](CLI-Tool-jsoncli) | Testing actions and `.wxs` files locally or in CI/CD with `jsoncli.exe` |
 | [Diagnostics, Dry Run, and Troubleshooting](Diagnostics-DryRun-and-Troubleshooting) | `JSONEXT_DRYRUN`, `JSONEXT_LOGLEVEL`, `JSONEXT_TRANSFORMLOG`, error codes `25530`–`25534`, warnings `7000`–`7009` |
 | [Migration and Compatibility](Migration-and-Compatibility) | WiX 4/5/6/7 & platform matrix, upgrading from v7.x to v8.0, and IDE XSD IntelliSense setup |
+| [Architecture and Building from Source](Architecture-and-Building-from-Source) | Repository layout, `WixJsonFile` MSI table schema & bitflags, native/managed build steps, testing, and release packaging |

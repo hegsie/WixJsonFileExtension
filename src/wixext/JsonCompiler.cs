@@ -1570,7 +1570,16 @@ namespace Hegsie.Wix.JsonExtension
 				Messaging.Write(WarningMessages.InvalidPropertyNameCharacters(sourceLineNumbers, node.Name.ToString(), "Category", category));
 			}
 
-			string elementPath = $"$.Logging.LogLevel.{category}";
+			string elementPath;
+			if (category.IndexOf('.') >= 0)
+			{
+				string escapedCategory = category.Replace("\\", "\\\\").Replace("'", "\\'");
+				elementPath = $"$.Logging.LogLevel[\\[]'{escapedCategory}'[\\]]";
+			}
+			else
+			{
+				elementPath = $"$.Logging.LogLevel.{category}";
+			}
 			int flags = (int)JsonFlags.SetValue;
 
 			FinalizeCompositeSymbol(node, sourceLineNumbers, id, file, elementPath, level, flags,
