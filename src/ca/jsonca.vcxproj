@@ -201,6 +201,7 @@
     <ClCompile Include="RemoveJsonArrayElement.cpp" />
     <ClCompile Include="SchedJsonFile.cpp" />
     <ClCompile Include="SetJsonPathObject.cpp" />
+    <ClCompile Include="MergeJsonPath.cpp" />
     <ClCompile Include="SetJsonPathValue.cpp" />
     <ClCompile Include="TransformLog.cpp" />
     <ClCompile Include="stdafx.cpp">

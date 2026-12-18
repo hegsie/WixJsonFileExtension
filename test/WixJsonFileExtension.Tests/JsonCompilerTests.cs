@@ -546,5 +546,99 @@ namespace WixJsonFileExtension.Tests
             compiler3.ParseElement(intermediate3, section3, component, badAction, ComponentContext());
             Assert.True(recorded3.EncounteredError);
         }
+
+        [Theory]
+        [InlineData("mergeJson", 65536, "$", "{\"a\":1}")]
+        [InlineData("mergeJson", 65536, "/nested", "{\"a\":1}")]
+        [InlineData("mergeFile", 131072, "$", "[#OverlayJson]")]
+        [InlineData("mergeFile", 131072, "/nested", "[#OverlayJson]")]
+        public void MergeActions_CompileWithJsonPathOrJsonPointerWithoutWarnings(string action, int expectedFlag, string path, string val)
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "MergeOp"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", action),
+                new XAttribute("ElementPath", path),
+                new XAttribute("Value", val),
+                new XAttribute("AllowComments", "yes"),
+                new XAttribute("CreateFile", "yes"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            Assert.Empty(recorded.Warnings);
+            var sym = Assert.Single(section.Symbols.OfType<JsonFileSymbol>());
+            Assert.True((sym.Flags & expectedFlag) != 0);
+            Assert.True((sym.Flags & (int)JsonFlags.AllowComments) != 0);
+            Assert.True((sym.Flags & (int)JsonFlags.CreateFile) != 0);
+        }
+
+        [Fact]
+        public void MergeJson_MissingValue_ReportsError()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "BadMerge"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", "mergeJson"),
+                new XAttribute("ElementPath", "$"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+
+            Assert.True(recorded.EncounteredError);
+        }
+
+        [Fact]
+        public void CreateFile_WithReadValue_ReportsError()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "BadCreateRead"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", "readValue"),
+                new XAttribute("ElementPath", "$.x"),
+                new XAttribute("Property", "MY_PROP"),
+                new XAttribute("CreateFile", "yes"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+
+            Assert.True(recorded.EncounteredError);
+        }
+
+        [Fact]
+        public void JsonTransaction_InheritsAllowCommentsAndCreateFileToChildren()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var tx = new XElement(JsonNs + "JsonTransaction",
+                new XAttribute("Id", "TxV74"),
+                new XAttribute("File", "[#AppSettings]"),
+                new XAttribute("AllowComments", "yes"),
+                new XAttribute("CreateFile", "yes"),
+                new XElement(JsonNs + "JsonFile",
+                    new XAttribute("Id", "Child1"),
+                    new XAttribute("Action", "mergeJson"),
+                    new XAttribute("ElementPath", "$"),
+                    new XAttribute("Value", "{\"a\":1}")),
+                new XElement(JsonNs + "AppSettings",
+                    new XAttribute("Id", "Child2"),
+                    new XAttribute("Key", "Env"),
+                    new XAttribute("Value", "Prod")));
+
+            compiler.ParseElement(intermediate, section, component, tx, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbols = section.Symbols.OfType<JsonFileSymbol>().ToList();
+            Assert.Equal(2, symbols.Count);
+            foreach (var sym in symbols)
+            {
+                Assert.True((sym.Flags & (int)JsonFlags.AllowComments) != 0);
+                Assert.True((sym.Flags & (int)JsonFlags.CreateFile) != 0);
+            }
+        }
     }
 }

@@ -97,6 +97,23 @@
           </xs:documentation>
         </xs:annotation>
       </xs:enumeration>
+      <xs:enumeration value="mergeJson">
+        <xs:annotation>
+          <xs:documentation>
+            Deep-merges the JSON object in Value into the target object at ElementPath using RFC 7396
+            JSON Merge Patch semantics: matching object keys are recursively merged, null removes a key,
+            and untouched sibling keys are preserved. ElementPath may be a JSONPath ($ / $.a.b) or JSON Pointer (/ / /a/b).
+          </xs:documentation>
+        </xs:annotation>
+      </xs:enumeration>
+      <xs:enumeration value="mergeFile">
+        <xs:annotation>
+          <xs:documentation>
+            Deep-merges an overlay JSON file (whose path is specified in Value) into the target object
+            at ElementPath using RFC 7396 JSON Merge Patch semantics.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:enumeration>
     </xs:restriction>
   </xs:simpleType>
   <xs:simpleType name="ValueTypeType">
@@ -352,6 +369,24 @@
           </xs:documentation>
         </xs:annotation>
       </xs:attribute>
+      <xs:attribute name="AllowComments" type="wxs:YesNoTypeUnion" default="no">
+        <xs:annotation>
+          <xs:documentation>
+            When set to 'yes', accepts // line comments, /* */ block comments, and trailing commas (JSONC)
+            when parsing the target JSON file (and overlay file for mergeFile). Note that comments are
+            stripped on write. Default is 'no'.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="CreateFile" type="wxs:YesNoTypeUnion" default="no">
+        <xs:annotation>
+          <xs:documentation>
+            When set to 'yes', initializes a missing target JSON file (creating parent directories as needed)
+            with '{}' (or '[]' for root array actions) before applying the operation, and deletes the file if
+            the MSI transaction rolls back. Not supported on Action="readValue". Default is 'no'.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
       <xs:attribute name="Sensitive" type="wxs:YesNoTypeUnion" default="no">
         <xs:annotation>
           <xs:documentation>
@@ -504,6 +539,20 @@
         <xs:annotation>
           <xs:documentation>
             Optional default OnlyIfNotExists setting inherited by nested elements.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="AllowComments" type="wxs:YesNoTypeUnion">
+        <xs:annotation>
+          <xs:documentation>
+            Optional default AllowComments setting inherited by nested elements.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="CreateFile" type="wxs:YesNoTypeUnion">
+        <xs:annotation>
+          <xs:documentation>
+            Optional default CreateFile setting inherited by nested elements.
           </xs:documentation>
         </xs:annotation>
       </xs:attribute>

@@ -11,6 +11,8 @@
 		InsertArray = 64,
 		RemoveArrayElement = 128,
 		// DistinctValues = 256 is not used to maintain compatibility with existing ValidateSchema flag (JsonFlags = 256)
-		DistinctValues = 512
+		DistinctValues = 512,
+		MergeJson = 65536,
+		MergeFile = 131072
 	}
 }

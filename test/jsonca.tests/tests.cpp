@@ -980,6 +980,136 @@ static void Test_WriteJsonOutput_RetriesTransientFileLock()
     RemoveFile(path);
 }
 
+static void Test_MergeJson_RootAndNestedAndDeleteKey()
+{
+    auto path = WriteTempJson("{\"a\":1,\"nested\":{\"keep\":\"yes\",\"change\":\"old\",\"drop\":\"bye\"}}");
+
+    HRESULT hr = UpdateJsonFile(path.c_str(), L"$",
+        L"{\"nested\":{\"change\":\"new\",\"drop\":null,\"added\":42},\"top\":\"ok\"}",
+        1 << FLAG_MERGEJSON, -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+    json j = ReadJson(path);
+    CHECK(j["a"].as<int>() == 1);
+    CHECK(j["top"].as<std::string>() == "ok");
+    CHECK(j["nested"]["keep"].as<std::string>() == "yes");
+    CHECK(j["nested"]["change"].as<std::string>() == "new");
+    CHECK(j["nested"]["added"].as<int>() == 42);
+    CHECK(!j["nested"].contains("drop"));
+
+    // JSON Pointer target path
+    hr = UpdateJsonFile(path.c_str(), L"/nested",
+        L"{\"ptrKey\":true}",
+        1 << FLAG_MERGEJSON, -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+    j = ReadJson(path);
+    CHECK(j["nested"]["ptrKey"].as<bool>() == true);
+    CHECK(j["nested"]["keep"].as<std::string>() == "yes");
+
+    // JSONPath nested target
+    hr = UpdateJsonFile(path.c_str(), L"$.nested",
+        L"{\"jpKey\":\"hello\"}",
+        1 << FLAG_MERGEJSON, -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+    j = ReadJson(path);
+    CHECK(j["nested"]["jpKey"].as<std::string>() == "hello");
+
+    // Invalid patch JSON fails cleanly
+    hr = UpdateJsonFile(path.c_str(), L"$", L"{not valid json", 1 << FLAG_MERGEJSON, -1, L"", 0, NULL);
+    CHECK(FAILED(hr));
+    RemoveFile(path);
+}
+
+static void Test_MergeFile_AppliesOverlayAndHandlesMissingOverlay()
+{
+    auto target = WriteTempJson("{\"Service\":{\"Host\":\"localhost\",\"Port\":8080}}");
+    auto overlay = WriteTempJson("{\n  // overlay comment\n  \"Service\": { \"Port\": 9090, \"Tls\": true, },\n}\n");
+
+    HRESULT hr = UpdateJsonFile(target.c_str(), L"$", overlay.c_str(),
+        (1 << FLAG_MERGEFILE) | (1 << FLAG_ALLOWCOMMENTS), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+    json j = ReadJson(target);
+    CHECK(j["Service"]["Host"].as<std::string>() == "localhost");
+    CHECK(j["Service"]["Port"].as<int>() == 9090);
+    CHECK(j["Service"]["Tls"].as<bool>() == true);
+
+    // Missing overlay file fails cleanly
+    hr = UpdateJsonFile(target.c_str(), L"$", L"C:\\nonexistent_overlay_file_v74.json",
+        1 << FLAG_MERGEFILE, -1, L"", 0, NULL);
+    CHECK(FAILED(hr));
+    RemoveFile(target);
+    RemoveFile(overlay);
+}
+
+static void Test_AllowComments_StripsJsoncAndPreservesStrings()
+{
+    const char* jsonc =
+        "{\n"
+        "  // line comment\n"
+        "  \"url\": \"https://example.com/*not-a-comment*/\",\n"
+        "  /* block\n"
+        "     comment */\n"
+        "  \"items\": [1, 2, ],\n"
+        "  \"name\": \"old\",\n"
+        "}\n";
+    auto path = WriteTempJson(jsonc);
+
+    // Without AllowComments, strict parse fails
+    HRESULT hrStrict = UpdateJsonFile(path.c_str(), L"$.name", L"new", 1 << FLAG_SETVALUE, -1, L"", 0, NULL);
+    CHECK(FAILED(hrStrict));
+
+    // With AllowComments, parse succeeds and preserves string URL content
+    HRESULT hrJsonc = UpdateJsonFile(path.c_str(), L"$.name", L"new",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_ALLOWCOMMENTS), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hrJsonc));
+    json j = ReadJson(path);
+    CHECK(j["name"].as<std::string>() == "new");
+    CHECK(j["url"].as<std::string>() == "https://example.com/*not-a-comment*/");
+    CHECK(j["items"].size() == 2);
+    RemoveFile(path);
+}
+
+static void Test_CreateFile_InitializesMissingFileAndDryRunLeavesAbsent()
+{
+    wchar_t tempDir[MAX_PATH];
+    ::GetTempPathW(MAX_PATH, tempDir);
+    std::wstring baseDir = std::wstring(tempDir) + L"wixjson_createfile_test_" + std::to_wstring(::GetTickCount64());
+    std::wstring newFile = baseDir + L"\\sub\\created.json";
+    std::wstring dryFile = baseDir + L"\\sub\\dry.json";
+    std::wstring arrFile = baseDir + L"\\sub\\arr.json";
+
+    // Dry run must NOT create the file
+    JSON_OPERATION_TRACE dryTrace;
+    HRESULT hrDry = UpdateJsonFile(dryFile.c_str(), L"/App/Mode", L"Prod",
+        (1 << FLAG_CREATEVALUE) | (1 << FLAG_CREATEFILE), -1, L"", JSON_OPTION_DRYRUN, &dryTrace);
+    CHECK(SUCCEEDED(hrDry));
+    CHECK(dryTrace.outcome == "dry-run");
+    CHECK(!fs::exists(fs::path(dryFile)));
+
+    // Real run creates parent directories + {} + applies createJsonPointerValue
+    HRESULT hr = UpdateJsonFile(newFile.c_str(), L"/App/Mode", L"Prod",
+        (1 << FLAG_CREATEVALUE) | (1 << FLAG_CREATEFILE), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+    CHECK(fs::exists(fs::path(newFile)));
+    json j = ReadJson(newFile);
+    CHECK(j["App"]["Mode"].as<std::string>() == "Prod");
+
+    // Root array CreateFile initializes with [] and appends
+    hr = UpdateJsonFile(arrFile.c_str(), L"$", L"first",
+        (1 << FLAG_APPENDARRAY) | (1 << FLAG_CREATEFILE), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+    json arr = ReadJson(arrFile);
+    CHECK(arr.is_array());
+    CHECK(arr.size() == 1);
+    CHECK(arr[0].as<std::string>() == "first");
+
+    // Action names for new actions
+    CHECK(std::string(JsonActionName(1 << FLAG_MERGEJSON)) == "mergeJson");
+    CHECK(std::string(JsonActionName(1 << FLAG_MERGEFILE)) == "mergeFile");
+
+    std::error_code ec;
+    fs::remove_all(fs::path(baseDir), ec);
+}
+
 static void WriteJUnit(const std::string& path)
 {
     int failures = 0;
@@ -1067,6 +1197,10 @@ int main(int argc, char** argv)
     RunTest("LongPath_NormalizeAndModify", Test_LongPath_NormalizeAndModify);
     RunTest("TransientFileLockError_Classification", Test_TransientFileLockError_Classification);
     RunTest("WriteJsonOutput_RetriesTransientFileLock", Test_WriteJsonOutput_RetriesTransientFileLock);
+    RunTest("MergeJson_RootAndNestedAndDeleteKey", Test_MergeJson_RootAndNestedAndDeleteKey);
+    RunTest("MergeFile_AppliesOverlayAndHandlesMissingOverlay", Test_MergeFile_AppliesOverlayAndHandlesMissingOverlay);
+    RunTest("AllowComments_StripsJsoncAndPreservesStrings", Test_AllowComments_StripsJsoncAndPreservesStrings);
+    RunTest("CreateFile_InitializesMissingFileAndDryRunLeavesAbsent", Test_CreateFile_InitializesMissingFileAndDryRunLeavesAbsent);
 
     std::string out = (argc > 1) ? argv[1] : "cpp-tests.xml";
     WriteJUnit(out);

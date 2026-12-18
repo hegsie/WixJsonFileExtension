@@ -23,6 +23,8 @@ namespace Hegsie.Wix.JsonExtension
 		public bool? Sensitive { get; set; }
 		public bool? OnlyIfExists { get; set; }
 		public bool? OnlyIfNotExists { get; set; }
+		public bool? AllowComments { get; set; }
+		public bool? CreateFile { get; set; }
 	}
 
 	public sealed class JsonCompiler : BaseCompilerExtension
@@ -127,6 +129,8 @@ namespace Hegsie.Wix.JsonExtension
 			bool? restoreOnUninstall = null;
 			bool? onlyIfExists = null;
 			bool? onlyIfNotExists = null;
+			bool? allowComments = null;
+			bool? createFile = null;
 			bool? sensitive = null;
 			JsonValueType valueType = JsonValueType.Auto;
 			string culture = null;
@@ -244,6 +248,14 @@ namespace Hegsie.Wix.JsonExtension
 								// Optional attribute to only perform the action if the element path does not already exist
 								onlyIfNotExists = ParseYesNo(node, sourceLineNumbers, attribute, "OnlyIfNotExists");
 								break;
+							case "AllowComments":
+								// Accept // and /* */ comments and trailing commas when parsing JSONC configuration files
+								allowComments = ParseYesNo(node, sourceLineNumbers, attribute, "AllowComments");
+								break;
+							case "CreateFile":
+								// Initialize a missing target JSON file with {} (or [] for root array actions) before applying
+								createFile = ParseYesNo(node, sourceLineNumbers, attribute, "CreateFile");
+								break;
 							case "Sensitive":
 								// Mask the value and before/after snapshots in MSI and transform logs while
 								// still writing the original, unmasked value to the JSON file.
@@ -328,6 +340,14 @@ namespace Hegsie.Wix.JsonExtension
 				{
 					onlyIfNotExists = transactionDefaults.OnlyIfNotExists.Value;
 				}
+				if (!allowComments.HasValue && transactionDefaults.AllowComments.HasValue)
+				{
+					allowComments = transactionDefaults.AllowComments.Value;
+				}
+				if (!createFile.HasValue && transactionDefaults.CreateFile.HasValue)
+				{
+					createFile = transactionDefaults.CreateFile.Value;
+				}
 			}
 
 			JsonTiming resolvedOn = on ?? JsonTiming.Install;
@@ -346,6 +366,8 @@ namespace Hegsie.Wix.JsonExtension
 			bool resolvedRestoreOnUninstall = restoreOnUninstall ?? false;
 			bool resolvedOnlyIfExists = onlyIfExists ?? false;
 			bool resolvedOnlyIfNotExists = onlyIfNotExists ?? false;
+			bool resolvedAllowComments = allowComments ?? false;
+			bool resolvedCreateFile = createFile ?? false;
 			bool resolvedSensitive = sensitive ?? false;
 
 			if (!string.IsNullOrEmpty(schemaFile))
@@ -360,6 +382,14 @@ namespace Hegsie.Wix.JsonExtension
 			{
 				flags |= (int)JsonFlags.OnlyIfNotExists;
 			}
+			if (resolvedAllowComments)
+			{
+				flags |= (int)JsonFlags.AllowComments;
+			}
+			if (resolvedCreateFile)
+			{
+				flags |= (int)JsonFlags.CreateFile;
+			}
 			if (resolvedSensitive)
 			{
 				flags |= (int)JsonFlags.Sensitive;
@@ -373,6 +403,11 @@ namespace Hegsie.Wix.JsonExtension
 			if (resolvedOnlyIfNotExists && action == (int)JsonAction.ReadValue)
 			{
 				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "OnlyIfNotExists", "Action"));
+			}
+
+			if (resolvedCreateFile && action == (int)JsonAction.ReadValue)
+			{
+				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "CreateFile", "Action"));
 			}
 
 			if (resolvedSensitive && action == (int)JsonAction.ReadValue)
@@ -577,6 +612,8 @@ namespace Hegsie.Wix.JsonExtension
 			const string ActionInsertArray = "insertArray";
 			const string ActionRemoveArrayElement = "removeArrayElement";
 			const string ActionDistinctValues = "distinctValues";
+			const string ActionMergeJson = "mergeJson";
+			const string ActionMergeFile = "mergeFile";
 
 			int action;
 			string actionValue = ParseHelper.GetAttributeValue(sourceLineNumbers, attribute);
@@ -624,10 +661,19 @@ namespace Hegsie.Wix.JsonExtension
 						flags |= (int)JsonFlags.DistinctValues;
 						action = (int)JsonAction.DistinctValues;
 						break;
+					case ActionMergeJson:
+						flags |= (int)JsonFlags.MergeJson;
+						action = (int)JsonAction.MergeJson;
+						break;
+					case ActionMergeFile:
+						flags |= (int)JsonFlags.MergeFile;
+						action = (int)JsonAction.MergeFile;
+						break;
 					default:
 						Messaging.Write(ErrorMessages.IllegalAttributeValue(sourceLineNumbers, node.Name.ToString(),
 							"Action", actionValue, ActionDeleteValue, ActionSetValue, ActionReplaceJsonValue, 
-							ActionCreateValue, ActionReadValue, ActionAppendArray, ActionInsertArray, ActionRemoveArrayElement, ActionDistinctValues));
+							ActionCreateValue, ActionReadValue, ActionAppendArray, ActionInsertArray, ActionRemoveArrayElement,
+							ActionDistinctValues, ActionMergeJson, ActionMergeFile));
 						action = CompilerConstants.IllegalInteger;
 						break;
 				}
@@ -671,11 +717,14 @@ namespace Hegsie.Wix.JsonExtension
 				}
 			}
 			else if ((action == (int)JsonAction.SetValue || action == (int)JsonAction.ReplaceJsonValue || 
-			         action == (int)JsonAction.CreateJsonPointerValue) && string.IsNullOrEmpty(value))
+			         action == (int)JsonAction.CreateJsonPointerValue || action == (int)JsonAction.MergeJson ||
+			         action == (int)JsonAction.MergeFile) && string.IsNullOrEmpty(value))
 			{
 				// These actions require Value attribute
 				string actionName = action == (int)JsonAction.SetValue ? "setValue" :
-				                   action == (int)JsonAction.ReplaceJsonValue ? "replaceJsonValue" : "createJsonPointerValue";
+				                   action == (int)JsonAction.ReplaceJsonValue ? "replaceJsonValue" :
+				                   action == (int)JsonAction.CreateJsonPointerValue ? "createJsonPointerValue" :
+				                   action == (int)JsonAction.MergeJson ? "mergeJson" : "mergeFile";
 				Messaging.Write(ErrorMessages.ExpectedAttribute(sourceLineNumbers, node.Name.ToString(), "Value", "Action", actionName));
 			}
 
@@ -730,6 +779,14 @@ namespace Hegsie.Wix.JsonExtension
 				if (!isJsonPointer)
 				{
 					Messaging.Write(WarningMessages.ElementPathShouldStartWithSlash(sourceLineNumbers, node.Name.ToString(), "createJsonPointerValue"));
+				}
+			}
+			else if (action == (int)JsonAction.MergeJson || action == (int)JsonAction.MergeFile)
+			{
+				// mergeJson and mergeFile accept either JSONPath ($) or JSON Pointer (/)
+				if (!isJsonPointer && !elementPath.StartsWith("$"))
+				{
+					Messaging.Write(WarningMessages.ElementPathShouldStartWithDollar(sourceLineNumbers, node.Name.ToString()));
 				}
 			}
 			else
@@ -1024,6 +1081,12 @@ namespace Hegsie.Wix.JsonExtension
 						case "OnlyIfNotExists":
 							defaults.OnlyIfNotExists = ParseYesNo(node, sourceLineNumbers, attribute, "OnlyIfNotExists");
 							break;
+						case "AllowComments":
+							defaults.AllowComments = ParseYesNo(node, sourceLineNumbers, attribute, "AllowComments");
+							break;
+						case "CreateFile":
+							defaults.CreateFile = ParseYesNo(node, sourceLineNumbers, attribute, "CreateFile");
+							break;
 						default:
 							ParseHelper.UnexpectedAttribute(node, attribute);
 							break;
@@ -1138,6 +1201,14 @@ namespace Hegsie.Wix.JsonExtension
 					{
 						flags |= (int)JsonFlags.OnlyIfNotExists;
 					}
+				}
+				if (transactionDefaults.AllowComments == true)
+				{
+					flags |= (int)JsonFlags.AllowComments;
+				}
+				if (transactionDefaults.CreateFile == true)
+				{
+					flags |= (int)JsonFlags.CreateFile;
 				}
 			}
 

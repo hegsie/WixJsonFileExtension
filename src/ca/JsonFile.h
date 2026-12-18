@@ -83,6 +83,10 @@ const int FLAG_RESTOREBACKUP = 12;      // modifier on authored rows: restore th
 const int FLAG_RAWVALUE = 13;           // modifier: Formatted="no" - Value is taken literally, not MSI-formatted
 const int FLAG_SENSITIVE = 14;          // modifier: Sensitive="yes" - mask Value and before/after snapshots in logs
 const int FLAG_ONLYIFNOTEXISTS = 15;    // modifier: OnlyIfNotExists="yes" - skip write when path already exists
+const int FLAG_MERGEJSON = 16;          // action: mergeJson (RFC 7396 JSON Merge Patch from Value)
+const int FLAG_MERGEFILE = 17;          // action: mergeFile (RFC 7396 JSON Merge Patch from file path in Value)
+const int FLAG_ALLOWCOMMENTS = 18;      // modifier: AllowComments="yes" - strip // and /* */ comments and trailing commas on parse
+const int FLAG_CREATEFILE = 19;         // modifier: CreateFile="yes" - initialize missing target file with {} (or []) before transform
 
 const char* const JSON_SENSITIVE_MASK = "******";
 const wchar_t* const JSON_SENSITIVE_MASK_W = L"******";
@@ -106,11 +110,18 @@ enum eXmlAction
     jaAppendArray = 32,
     jaInsertArray = 64,
     jaRemoveArrayElement = 128,
-    jaDistinctValues = 512
-    // Note: ValidateSchema (256) and OnlyIfExists (1024) are flags, not actions
+    jaDistinctValues = 512,
+    jaMergeJson = 65536,
+    jaMergeFile = 131072
+    // Note: ValidateSchema (256), OnlyIfExists (1024), CreateBackup (2048), RestoreOnUninstall (4096),
+    // RawValue (8192), Sensitive (16384), OnlyIfNotExists (32768), AllowComments (262144), CreateFile (524288) are modifiers.
 };
 
 #define msierrJsonFileFailedRead         25530
+#define msierrJsonFileNotFound           25531
+#define msierrJsonFileInvalidJson        25532
+#define msierrJsonFilePathNotFound       25533
+#define msierrJsonFileSchemaFailed       25534
 
 template<typename T>
 std::string ToString(const T& v)
@@ -242,7 +253,21 @@ struct JSON_FILE_FORMAT
 std::wstring NormalizeWindowsPath(__in_z LPCWSTR wzPath);
 bool IsTransientFileLockError(DWORD dwError);
 HRESULT ReadJsonTextUtf8(__in_z LPCWSTR wzFile, std::string& utf8Out, __out_opt eJsonEncoding* pEncoding = NULL);
-HRESULT ReadJsonDocument(__in_z LPCWSTR wzFile, json& out);
+std::string StripJsonCommentsAndTrailingCommas(const std::string& input);
+HRESULT ReadJsonDocument(__in_z LPCWSTR wzFile, json& out, bool fAllowComments = false);
+
+// Thread-local scope guard enabling JSONC comment/trailing-comma stripping inside ReadJsonDocument.
+struct ScopedAllowJsonComments
+{
+    bool previous;
+    explicit ScopedAllowJsonComments(bool enable);
+    ~ScopedAllowJsonComments();
+};
+
+// RFC 7396 JSON Merge Patch (MergeJsonPath.cpp).
+void ApplyJsonMergePatch(json& target, const json& patch);
+HRESULT MergeJsonPath(const std::wstring& filePath, const std::string& elementPath, const std::string& patchJsonText, bool fAllowComments = false);
+HRESULT MergeJsonFile(const std::wstring& filePath, const std::string& elementPath, const std::wstring& overlayFilePath, bool fAllowComments = false);
 JSON_FILE_FORMAT DetectJsonFileFormat(__in_z LPCWSTR wzFile);
 std::string SerializeJson(const json& j, const JSON_FILE_FORMAT& format);
 std::string EncodeJsonBytes(const std::string& utf8Text, eJsonEncoding encoding);

@@ -26,7 +26,8 @@ static int Usage()
         L"\n"
         L"Actions (as authored in JsonFile/@Action):\n"
         L"  setValue, createJsonPointerValue, replaceJsonValue, deleteValue,\n"
-        L"  appendArray, insertArray, removeArrayElement, distinctValues, readValue, validateSchema\n"
+        L"  appendArray, insertArray, removeArrayElement, distinctValues,\n"
+        L"  mergeJson, mergeFile, readValue, validateSchema\n"
         L"\n"
         L"Options:\n"
         L"  --type <t>         ValueType: auto (default), string, number, boolean, null, json, date\n"
@@ -35,6 +36,8 @@ static int Usage()
         L"  --schema <file>    validate the file against this JSON schema after the operation\n"
         L"  --only-if-exists      skip the operation when elementPath does not exist (OnlyIfExists=\"yes\")\n"
         L"  --only-if-not-exists  skip the operation when elementPath already exists (OnlyIfNotExists=\"yes\")\n"
+        L"  --allow-comments      accept //, /* */ comments and trailing commas when parsing (AllowComments=\"yes\")\n"
+        L"  --create-file         create the target JSON file if missing before applying (CreateFile=\"yes\")\n"
         L"  --sensitive           mask value and before/after snapshots as '******' (Sensitive=\"yes\")\n"
         L"  --dry-run          report what would be done, write nothing (JSONEXT_DRYRUN=1)\n"
         L"  --quiet            print nothing but errors; rely on the exit code\n"
@@ -57,6 +60,8 @@ static bool ActionFlags(const std::wstring& action, int& flags)
         { L"insertArray", 1 << FLAG_INSERTARRAY },
         { L"removeArrayElement", 1 << FLAG_REMOVEARRAYELEMENT },
         { L"distinctValues", 1 << FLAG_DISTINCTVALUES },
+        { L"mergeJson", 1 << FLAG_MERGEJSON },
+        { L"mergeFile", 1 << FLAG_MERGEFILE },
     };
     for (const auto& entry : table)
     {
@@ -69,7 +74,7 @@ static bool ActionFlags(const std::wstring& action, int& flags)
     return false;
 }
 
-static int ReadValue(const std::wstring& file, const std::wstring& elementPath, const std::wstring& defaultValue, bool quiet)
+static int ReadValue(const std::wstring& file, const std::wstring& elementPath, const std::wstring& defaultValue, bool allowComments, bool quiet)
 {
     try
     {
@@ -89,7 +94,7 @@ static int ReadValue(const std::wstring& file, const std::wstring& elementPath, 
         }
 
         json j;
-        HRESULT hrRead = ReadJsonDocument(file.c_str(), j);
+        HRESULT hrRead = ReadJsonDocument(file.c_str(), j, allowComments);
         if (FAILED(hrRead))
         {
             std::fwprintf(stderr, L"error: failed to read %ls (hr=0x%08X)\n", file.c_str(), static_cast<unsigned int>(hrRead));
@@ -141,6 +146,8 @@ int wmain(int argc, wchar_t* argv[])
     int flags = 0;
     bool onlyIfExists = false;
     bool onlyIfNotExists = false;
+    bool allowComments = false;
+    bool createFile = false;
     bool sensitive = false;
     bool quiet = false;
 
@@ -185,6 +192,8 @@ int wmain(int argc, wchar_t* argv[])
         else if (opt == L"--default" && next + 1 < argc) { defaultValue = argv[++next]; }
         else if (opt == L"--only-if-exists") { onlyIfExists = true; }
         else if (opt == L"--only-if-not-exists") { onlyIfNotExists = true; }
+        else if (opt == L"--allow-comments") { allowComments = true; }
+        else if (opt == L"--create-file") { createFile = true; }
         else if (opt == L"--sensitive") { sensitive = true; }
         else if (opt == L"--dry-run") { options |= JSON_OPTION_DRYRUN; }
         else if (opt == L"--quiet") { quiet = true; }
@@ -202,7 +211,7 @@ int wmain(int argc, wchar_t* argv[])
             std::fwprintf(stderr, L"--sensitive is not supported with readValue (readValue writes the matched value to stdout)\n");
             return 2;
         }
-        return ReadValue(file, elementPath, defaultValue, quiet);
+        return ReadValue(file, elementPath, defaultValue, allowComments, quiet);
     }
 
     if (!ActionFlags(action, flags))
@@ -217,6 +226,8 @@ int wmain(int argc, wchar_t* argv[])
     }
     if (onlyIfExists) flags |= 1 << FLAG_ONLYIFEXISTS;
     if (onlyIfNotExists) flags |= 1 << FLAG_ONLYIFNOTEXISTS;
+    if (allowComments) flags |= 1 << FLAG_ALLOWCOMMENTS;
+    if (createFile) flags |= 1 << FLAG_CREATEFILE;
     if (sensitive) flags |= 1 << FLAG_SENSITIVE;
     if (!schema.empty()) flags |= 1 << FLAG_VALIDATESCHEMA;
 

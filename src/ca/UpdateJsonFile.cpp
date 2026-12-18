@@ -12,6 +12,8 @@ const char* JsonActionName(__in int iFlags)
     if (flags.test(FLAG_INSERTARRAY)) return "insertArray";
     if (flags.test(FLAG_REMOVEARRAYELEMENT)) return "removeArrayElement";
     if (flags.test(FLAG_DISTINCTVALUES)) return "distinctValues";
+    if (flags.test(FLAG_MERGEJSON)) return "mergeJson";
+    if (flags.test(FLAG_MERGEFILE)) return "mergeFile";
     if (flags.test(FLAG_READVALUE)) return "readValue";
     return "unknown";
 }
@@ -32,16 +34,13 @@ std::string DescribeJsonAtPath(__in_z LPCWSTR wzFile, const std::string& element
             return "<file not found>";
         }
 
-        std::string utf8;
-        if (FAILED(ReadJsonTextUtf8(wzFile, utf8, NULL)))
-        {
-            return "<file not readable>";
-        }
-
         json j;
         try
         {
-            j = json::parse(utf8);
+            if (FAILED(ReadJsonDocument(wzFile, j)))
+            {
+                return "<file not readable>";
+            }
         }
         catch (const std::exception&)
         {
@@ -140,8 +139,12 @@ HRESULT UpdateJsonFile(
     std::bitset<32> flags(iFlags);
     WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Processing file '%ls' with flags: %i", wzFile, iFlags);
 
-    const bool fPointer = flags.test(FLAG_CREATEVALUE);
+    const bool fPointer = flags.test(FLAG_CREATEVALUE) ||
+                          ((flags.test(FLAG_MERGEJSON) || flags.test(FLAG_MERGEFILE)) && wzElementPath[0] == L'/');
     const bool fSensitive = flags.test(FLAG_SENSITIVE);
+    const bool fAllowComments = flags.test(FLAG_ALLOWCOMMENTS);
+    const bool fCreateFile = flags.test(FLAG_CREATEFILE);
+    ScopedAllowJsonComments allowCommentsScope(fAllowComments);
     const char* szAction = JsonActionName(iFlags);
 
     // Check if OnlyIfExists / OnlyIfNotExists flags are set
@@ -149,10 +152,11 @@ HRESULT UpdateJsonFile(
     bool onlyIfNotExists = flags.test(FLAG_ONLYIFNOTEXISTS);
 
     // OnlyIfExists / OnlyIfNotExists apply to every write action.
-    // createJsonPointerValue uses JSON Pointer syntax; all other actions use JSONPath.
+    // createJsonPointerValue uses JSON Pointer syntax; mergeJson/mergeFile accept either.
     bool isWriteAction = flags.test(FLAG_SETVALUE) || flags.test(FLAG_CREATEVALUE) || flags.test(FLAG_REPLACEJSONVALUE) ||
                          flags.test(FLAG_DELETEVALUE) || flags.test(FLAG_APPENDARRAY) || flags.test(FLAG_INSERTARRAY) ||
-                         flags.test(FLAG_REMOVEARRAYELEMENT) || flags.test(FLAG_DISTINCTVALUES);
+                         flags.test(FLAG_REMOVEARRAYELEMENT) || flags.test(FLAG_DISTINCTVALUES) ||
+                         flags.test(FLAG_MERGEJSON) || flags.test(FLAG_MERGEFILE);
 
     std::wstring normFile = NormalizeWindowsPath(wzFile);
 
@@ -168,51 +172,93 @@ HRESULT UpdateJsonFile(
             return FinishOperation(pTrace, "skipped", S_OK, wzFile, "", fPointer, false);
         }
 
-        WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - File not found: '%ls'", wzFile);
-        if (pTrace) { pTrace->before = "<file not found>"; }
-
-        // Additional diagnostics (verbose so a failing install log is not flooded)
-        fs::path filePath(normFile);
-        fs::path parentDir = filePath.parent_path();
-        if (!parentDir.empty())
+        // CreateFile="yes": initialize a missing file with {} (or [] for root array actions)
+        // before running the transform (unless dry-run, which must not touch disk).
+        if (fCreateFile && isWriteAction)
         {
-            if (fs::exists(parentDir))
+            if (fDryRun)
             {
-                WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Parent directory exists: '%ls'", parentDir.wstring().c_str());
-                // List files in the directory to help diagnose
-                try
-                {
-                    WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Files in directory:");
-                    int fileCount = 0;
-                    for (const auto& entry : fs::directory_iterator(parentDir))
-                    {
-                        if (fileCount < 10) // Limit to first 10 files
-                        {
-                            WcaLog(LOGMSG_VERBOSE, "WixJsonFile:   - %ls", entry.path().filename().wstring().c_str());
-                        }
-                        fileCount++;
-                    }
-                    if (fileCount > 10)
-                    {
-                        WcaLog(LOGMSG_VERBOSE, "WixJsonFile:   ... and %d more files", fileCount - 10);
-                    }
-                    else if (fileCount == 0)
-                    {
-                        WcaLog(LOGMSG_VERBOSE, "WixJsonFile:   (directory is empty)");
-                    }
-                }
-                catch (...)
-                {
-                    WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Could not list directory contents");
-                }
+                if (pTrace) { pTrace->before = "<file not found>"; }
+                std::string dryPath;
+                WideToUtf8(wzElementPath, dryPath);
+                WcaLog(LOGMSG_STANDARD, "WixJsonFile: DRY RUN - would create '%ls' and apply %s to '%ls'", wzFile, szAction, wzElementPath);
+                return FinishOperation(pTrace, "dry-run", S_OK, wzFile, dryPath, fPointer, false);
             }
-            else
-            {
-                WcaLog(LOGMSG_STANDARD, "WixJsonFile: Parent directory does NOT exist: '%ls'", parentDir.wstring().c_str());
-            }
-        }
 
-        return FinishOperation(pTrace, "failed", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND), wzFile, "", fPointer, false);
+            fs::path filePath(normFile);
+            fs::path parentDir = filePath.parent_path();
+            if (!parentDir.empty())
+            {
+                std::error_code ec;
+                fs::create_directories(parentDir, ec);
+                if (ec)
+                {
+                    WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - Failed to create parent directory '%ls'", parentDir.wstring().c_str());
+                    return FinishOperation(pTrace, "failed", HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND), wzFile, "", fPointer, false);
+                }
+            }
+
+            bool isRootArray = (flags.test(FLAG_APPENDARRAY) || flags.test(FLAG_INSERTARRAY) ||
+                                flags.test(FLAG_REMOVEARRAYELEMENT) || flags.test(FLAG_DISTINCTVALUES)) &&
+                               (wcscmp(wzElementPath, L"$") == 0);
+            std::ofstream os(filePath, std::ios::binary | std::ios::trunc);
+            if (!os.is_open())
+            {
+                WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - Failed to create JSON file '%ls'", wzFile);
+                return FinishOperation(pTrace, "failed", E_FAIL, wzFile, "", fPointer, false);
+            }
+            os << (isRootArray ? "[]\n" : "{}\n");
+            os.close();
+            WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Created initial JSON file '%ls'", wzFile);
+        }
+        else
+        {
+            WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - File not found: '%ls'", wzFile);
+            if (pTrace) { pTrace->before = "<file not found>"; }
+
+            // Additional diagnostics (verbose so a failing install log is not flooded)
+            fs::path filePath(normFile);
+            fs::path parentDir = filePath.parent_path();
+            if (!parentDir.empty())
+            {
+                if (fs::exists(parentDir))
+                {
+                    WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Parent directory exists: '%ls'", parentDir.wstring().c_str());
+                    // List files in the directory to help diagnose
+                    try
+                    {
+                        WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Files in directory:");
+                        int fileCount = 0;
+                        for (const auto& entry : fs::directory_iterator(parentDir))
+                        {
+                            if (fileCount < 10) // Limit to first 10 files
+                            {
+                                WcaLog(LOGMSG_VERBOSE, "WixJsonFile:   - %ls", entry.path().filename().wstring().c_str());
+                            }
+                            fileCount++;
+                        }
+                        if (fileCount > 10)
+                        {
+                            WcaLog(LOGMSG_VERBOSE, "WixJsonFile:   ... and %d more files", fileCount - 10);
+                        }
+                        else if (fileCount == 0)
+                        {
+                            WcaLog(LOGMSG_VERBOSE, "WixJsonFile:   (directory is empty)");
+                        }
+                    }
+                    catch (...)
+                    {
+                        WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Could not list directory contents");
+                    }
+                }
+                else
+                {
+                    WcaLog(LOGMSG_STANDARD, "WixJsonFile: Parent directory does NOT exist: '%ls'", parentDir.wstring().c_str());
+                }
+            }
+
+            return FinishOperation(pTrace, "failed", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND), wzFile, "", fPointer, false);
+        }
     }
 
     std::string elementPath;
@@ -257,18 +303,15 @@ HRESULT UpdateJsonFile(
         const char* szConditionName = onlyIfExists ? "OnlyIfExists" : "OnlyIfNotExists";
         try
         {
-            std::string utf8;
-            HRESULT hrRead = ReadJsonTextUtf8(wzFile, utf8, NULL);
-            if (FAILED(hrRead))
-            {
-                WcaLog(LOGMSG_STANDARD, "WixJsonFile: Failed to open file for %s check: %ls", szConditionName, wzFile);
-                return FinishOperation(pTrace, "failed", hrRead, wzFile, elementPath, fPointer, false);
-            }
-
             json j;
             try
             {
-                j = json::parse(utf8);
+                HRESULT hrRead = ReadJsonDocument(wzFile, j, fAllowComments);
+                if (FAILED(hrRead))
+                {
+                    WcaLog(LOGMSG_STANDARD, "WixJsonFile: Failed to open file for %s check: %ls", szConditionName, wzFile);
+                    return FinishOperation(pTrace, "failed", hrRead, wzFile, elementPath, fPointer, false);
+                }
             }
             catch (const std::exception& e)
             {
@@ -278,7 +321,7 @@ HRESULT UpdateJsonFile(
 
             // Check whether the target path exists using the syntax appropriate to the action.
             bool pathExists;
-            if (flags.test(FLAG_CREATEVALUE))
+            if (fPointer)
             {
                 pathExists = jsonpointer::contains(j, elementPath);
             }
@@ -339,6 +382,19 @@ HRESULT UpdateJsonFile(
     else if (flags.test(FLAG_DISTINCTVALUES)) {
         WcaLog(LOGMSG_VERBOSE, "Removing duplicates from JSON array");
         hr = DistinctJsonArray(wzFile, elementPath);
+    }
+    else if (flags.test(FLAG_MERGEJSON)) {
+        WcaLog(LOGMSG_VERBOSE, "Merging JSON patch into target");
+        std::string patchUtf8;
+        hr = WideToUtf8(wzValue ? wzValue : L"", patchUtf8);
+        if (SUCCEEDED(hr))
+        {
+            hr = MergeJsonPath(wzFile, elementPath, patchUtf8, fAllowComments);
+        }
+    }
+    else if (flags.test(FLAG_MERGEFILE)) {
+        WcaLog(LOGMSG_VERBOSE, "Merging overlay JSON file into target");
+        hr = MergeJsonFile(wzFile, elementPath, wzValue ? wzValue : L"", fAllowComments);
     }
 
     // Validate against schema if specified and if the operation succeeded

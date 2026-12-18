@@ -35,11 +35,15 @@
     <Binary Id="jsonca.dll" SourceFile="$(SolutionDir)x64\$(Configuration)\jsonca.dll" />
   </Fragment>
 
-  <!-- Message shown when the custom actions raise error 25530 (see msierrJsonFileFailedRead).
+  <!-- Messages shown when the custom actions raise errors 25530-25534 (see JsonFile.h).
        Shared by every platform fragment via UIRef so the symbol exists exactly once. -->
   <Fragment Id="JsonFileErrors">
     <UI Id="JsonFileErrorsUI">
       <Error Id="25530" Message="Failed to read the WixJsonFile table. Check the installation log for details." />
+      <Error Id="25531" Message="The target JSON file '[2]' could not be found. Check the installation log for details." />
+      <Error Id="25532" Message="The file '[2]' does not contain valid JSON. Check the installation log for details." />
+      <Error Id="25533" Message="The JSON path '[3]' was not found in '[2]'. Check the installation log for details." />
+      <Error Id="25534" Message="JSON schema validation failed for '[2]'. Check the installation log for details." />
     </UI>
   </Fragment>
 

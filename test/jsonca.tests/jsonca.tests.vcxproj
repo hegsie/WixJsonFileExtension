@@ -77,6 +77,7 @@
     <ClCompile Include="..\..\src\ca\JsonWrite.cpp" />
     <ClCompile Include="..\..\src\ca\RemoveJsonArrayElement.cpp" />
     <ClCompile Include="..\..\src\ca\SetJsonPathObject.cpp" />
+    <ClCompile Include="..\..\src\ca\MergeJsonPath.cpp" />
     <ClCompile Include="..\..\src\ca\SetJsonPathValue.cpp" />
     <ClCompile Include="..\..\src\ca\TransformLog.cpp" />
     <ClCompile Include="..\..\src\ca\UpdateJsonFile.cpp" />

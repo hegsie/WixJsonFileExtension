@@ -179,13 +179,157 @@ HRESULT ReadJsonTextUtf8(__in_z LPCWSTR wzFile, std::string& utf8Out, __out_opt 
     return S_OK;
 }
 
-HRESULT ReadJsonDocument(__in_z LPCWSTR wzFile, json& out)
+static thread_local bool g_allowJsonComments = false;
+
+ScopedAllowJsonComments::ScopedAllowJsonComments(bool enable)
+    : previous(g_allowJsonComments)
+{
+    g_allowJsonComments = enable;
+}
+
+ScopedAllowJsonComments::~ScopedAllowJsonComments()
+{
+    g_allowJsonComments = previous;
+}
+
+std::string StripJsonCommentsAndTrailingCommas(const std::string& input)
+{
+    std::string noComments;
+    noComments.reserve(input.size());
+    bool inString = false;
+    bool escaped = false;
+
+    for (size_t i = 0; i < input.size(); ++i)
+    {
+        char c = input[i];
+        if (inString)
+        {
+            noComments.push_back(c);
+            if (escaped)
+            {
+                escaped = false;
+            }
+            else if (c == '\\')
+            {
+                escaped = true;
+            }
+            else if (c == '"')
+            {
+                inString = false;
+            }
+            continue;
+        }
+
+        if (c == '"')
+        {
+            inString = true;
+            noComments.push_back(c);
+            continue;
+        }
+
+        // Single-line // comment
+        if (c == '/' && i + 1 < input.size() && input[i + 1] == '/')
+        {
+            i += 2;
+            while (i < input.size() && input[i] != '\n' && input[i] != '\r')
+            {
+                ++i;
+            }
+            if (i < input.size())
+            {
+                noComments.push_back(input[i]);
+            }
+            continue;
+        }
+
+        // Block /* ... */ comment
+        if (c == '/' && i + 1 < input.size() && input[i + 1] == '*')
+        {
+            i += 2;
+            while (i + 1 < input.size() && !(input[i] == '*' && input[i + 1] == '/'))
+            {
+                if (input[i] == '\n' || input[i] == '\r')
+                {
+                    noComments.push_back(input[i]);
+                }
+                ++i;
+            }
+            if (i + 1 < input.size())
+            {
+                ++i; // consume '/'
+            }
+            continue;
+        }
+
+        noComments.push_back(c);
+    }
+
+    // Second pass: remove trailing commas before '}' or ']' outside string literals.
+    std::string out;
+    out.reserve(noComments.size());
+    inString = false;
+    escaped = false;
+
+    for (size_t i = 0; i < noComments.size(); ++i)
+    {
+        char c = noComments[i];
+        if (inString)
+        {
+            out.push_back(c);
+            if (escaped)
+            {
+                escaped = false;
+            }
+            else if (c == '\\')
+            {
+                escaped = true;
+            }
+            else if (c == '"')
+            {
+                inString = false;
+            }
+            continue;
+        }
+
+        if (c == '"')
+        {
+            inString = true;
+            out.push_back(c);
+            continue;
+        }
+
+        if (c == ',')
+        {
+            size_t j = i + 1;
+            while (j < noComments.size() &&
+                   (noComments[j] == ' ' || noComments[j] == '\t' || noComments[j] == '\r' || noComments[j] == '\n'))
+            {
+                ++j;
+            }
+            if (j < noComments.size() && (noComments[j] == '}' || noComments[j] == ']'))
+            {
+                continue; // skip trailing comma
+            }
+        }
+
+        out.push_back(c);
+    }
+
+    return out;
+}
+
+HRESULT ReadJsonDocument(__in_z LPCWSTR wzFile, json& out, bool fAllowComments)
 {
     std::string utf8;
     HRESULT hr = ReadJsonTextUtf8(wzFile, utf8, NULL);
     if (FAILED(hr))
     {
         return hr;
+    }
+
+    if (fAllowComments || g_allowJsonComments)
+    {
+        utf8 = StripJsonCommentsAndTrailingCommas(utf8);
     }
 
     out = json::parse(utf8);

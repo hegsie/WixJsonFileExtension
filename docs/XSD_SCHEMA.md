@@ -148,6 +148,7 @@ Groups multiple related JSON operations:
 - ✅ Value attribute contextual help
 - ✅ Sequence default value indication
 - ✅ OnlyIfExists and OnlyIfNotExists yes/no enumerations (mutually exclusive)
+- ✅ Deep merge actions (`mergeJson`, `mergeFile`), `AllowComments` (JSONC), and `CreateFile` (with delete-on-rollback)
 - ✅ Sensitive yes/no enumeration for masking secrets in logs (with compile-time warning 7008 when referencing a non-`Hidden` property)
 
 ### AppSettings

@@ -3,17 +3,20 @@
 #include <map>
 #include <set>
 
-// Helper function to schedule rollback for a file
+// Helper function to schedule rollback for a file.
+// When the file does not exist yet and fDeleteIfMissing is true (e.g. CreateFile="yes" or a
+// newly created backup file), emits a "DELETE:<path>" marker so ExecJsonFileRollback removes it.
 static HRESULT ScheduleFileRollback(
     __in LPCWSTR wzFile,
-    __inout LPWSTR* ppwzRollbackCustomActionData
+    __inout LPWSTR* ppwzRollbackCustomActionData,
+    __in bool fDeleteIfMissing = false
     )
 {
     HRESULT hr = S_OK;
     LPBYTE pbData = NULL;
     SIZE_T cbData = 0;
 
-        // If the file already exists, save its state for rollback
+    // If the file already exists, save its state for rollback
     std::wstring normFile = NormalizeWindowsPath(wzFile);
     if (FileExistsEx(normFile.c_str(), NULL))
     {
@@ -27,6 +30,17 @@ static HRESULT ScheduleFileRollback(
         ExitOnFailure(hr, "failed to write file contents to rollback custom action data");
 
         WcaLog(LOGMSG_VERBOSE, "Scheduled rollback for file: %ls", wzFile);
+    }
+    else if (fDeleteIfMissing)
+    {
+        std::wstring deleteEntry = std::wstring(L"DELETE:") + wzFile;
+        hr = WcaWriteStringToCaData(deleteEntry.c_str(), ppwzRollbackCustomActionData);
+        ExitOnFailure(hr, "failed to write delete-on-rollback marker to custom action data: %ls", wzFile);
+
+        hr = WcaWriteStreamToCaData(NULL, 0, ppwzRollbackCustomActionData);
+        ExitOnFailure(hr, "failed to write empty stream for delete-on-rollback marker");
+
+        WcaLog(LOGMSG_VERBOSE, "Scheduled delete-on-rollback for file: %ls", wzFile);
     }
 
 LExit:
@@ -258,7 +272,8 @@ static UINT SchedJsonFileCore(
             // Skip entries that don't carry a deferred write action.
             if (!(flags.test(FLAG_DELETEVALUE) || flags.test(FLAG_SETVALUE) || flags.test(FLAG_REPLACEJSONVALUE) ||
                   flags.test(FLAG_CREATEVALUE) || flags.test(FLAG_APPENDARRAY) || flags.test(FLAG_INSERTARRAY) ||
-                  flags.test(FLAG_REMOVEARRAYELEMENT) || flags.test(FLAG_DISTINCTVALUES)))
+                  flags.test(FLAG_REMOVEARRAYELEMENT) || flags.test(FLAG_DISTINCTVALUES) ||
+                  flags.test(FLAG_MERGEJSON) || flags.test(FLAG_MERGEFILE)))
             {
                 WcaLog(LOGMSG_VERBOSE, "Unknown or no action flag set, skipping entry for file: %ls", pxfc->pwzFile);
                 continue;
@@ -275,11 +290,25 @@ static UINT SchedJsonFileCore(
             // there is nothing to roll back (and capturing every file would be wasted work).
             if (!(iOptions & JSON_OPTION_DRYRUN) && capturedFiles.insert(pxfc->pwzFile).second)
             {
-                hr = ScheduleFileRollback(pxfc->pwzFile, &pwzRollbackCustomActionData);
+                bool fDeleteIfMissing = flags.test(FLAG_CREATEFILE);
+                hr = ScheduleFileRollback(pxfc->pwzFile, &pwzRollbackCustomActionData, fDeleteIfMissing);
                 ExitOnFailure(hr, "failed to schedule rollback for file: %ls", pxfc->pwzFile);
 
                 ++cUniqueFiles;
                 fScheduledRollback = TRUE;
+
+                // If CreateBackup will create a new backup file, remove it on rollback.
+                if (backup != backupFiles.end())
+                {
+                    std::wstring backupPath = std::wstring(pxfc->pwzFile) +
+                        ((wzBackupSuffix && *wzBackupSuffix) ? wzBackupSuffix : L".wixbak");
+                    if (capturedFiles.insert(backupPath).second)
+                    {
+                        hr = ScheduleFileRollback(backupPath.c_str(), &pwzRollbackCustomActionData, true);
+                        ExitOnFailure(hr, "failed to schedule rollback for backup file: %ls", backupPath.c_str());
+                        ++cUniqueFiles;
+                    }
+                }
             }
 
             hr = WcaWriteStringToCaData(pxfc->pwzFile, &pwzCustomActionData);

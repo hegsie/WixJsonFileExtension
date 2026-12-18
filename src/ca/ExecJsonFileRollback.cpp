@@ -42,35 +42,54 @@ extern "C" UINT WINAPI ExecJsonFileRollback(
         hr = WcaReadStreamFromCaData(&pwz, &pbData, &cbData);
         ExitOnFailure(hr, "failed to read file contents from custom action data");
 
-        WcaLog(LOGMSG_VERBOSE, "Rolling back JSON file: %ls", pwzFileName);
-
-        std::wstring normFile = NormalizeWindowsPath(pwzFileName);
-
-        // Preserve the modified date on rollback. A failure here is non-fatal: still restore
-        // the file contents, just without preserving the timestamp.
-        BOOL fPreserveTime = SUCCEEDED(FileGetTime(normFile.c_str(), NULL, NULL, &ft));
-        if (!fPreserveTime)
+        static const WCHAR DELETE_PREFIX[] = L"DELETE:";
+        const size_t cchDeletePrefix = 7;
+        if (0 == wcsncmp(pwzFileName, DELETE_PREFIX, cchDeletePrefix))
         {
-            WcaLog(LOGMSG_STANDARD, "Warning: failed to get modified date of file %ls; rollback will not preserve its timestamp", pwzFileName);
+            LPCWSTR wzTarget = pwzFileName + cchDeletePrefix;
+            WcaLog(LOGMSG_VERBOSE, "Rolling back created JSON file (deleting): %ls", wzTarget);
+            std::wstring normTarget = NormalizeWindowsPath(wzTarget);
+            if (!::DeleteFileW(normTarget.c_str()))
+            {
+                DWORD err = ::GetLastError();
+                if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND)
+                {
+                    WcaLog(LOGMSG_STANDARD, "Warning: failed to delete file %ls during rollback (err=%lu)", wzTarget, err);
+                }
+            }
         }
-
-        // Open the file. CREATE_ALWAYS (rather than TRUNCATE_EXISTING) so the captured contents
-        // are restored even if the file was deleted between scheduling and rollback.
-        hFile = ::CreateFileW(normFile.c_str(), GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-        ExitOnInvalidHandleWithLastError(hFile, hr, "failed to open file for rollback: %ls", pwzFileName);
-
-        // Write out the old data
-        hr = FileWriteHandle(hFile, pbData, cbData);
-        ExitOnFailure(hr, "failed to write to file during rollback: %ls", pwzFileName);
-
-        ReleaseFile(hFile);
-        hFile = INVALID_HANDLE_VALUE;
-
-        // Restore the modified date if we managed to capture it.
-        if (fPreserveTime)
+        else
         {
-            hr = FileSetTime(normFile.c_str(), NULL, NULL, &ft);
-            ExitOnFailure(hr, "Failed to set modified date of file %ls", pwzFileName);
+            WcaLog(LOGMSG_VERBOSE, "Rolling back JSON file: %ls", pwzFileName);
+
+            std::wstring normFile = NormalizeWindowsPath(pwzFileName);
+
+            // Preserve the modified date on rollback. A failure here is non-fatal: still restore
+            // the file contents, just without preserving the timestamp.
+            BOOL fPreserveTime = SUCCEEDED(FileGetTime(normFile.c_str(), NULL, NULL, &ft));
+            if (!fPreserveTime)
+            {
+                WcaLog(LOGMSG_STANDARD, "Warning: failed to get modified date of file %ls; rollback will not preserve its timestamp", pwzFileName);
+            }
+
+            // Open the file. CREATE_ALWAYS (rather than TRUNCATE_EXISTING) so the captured contents
+            // are restored even if the file was deleted between scheduling and rollback.
+            hFile = ::CreateFileW(normFile.c_str(), GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            ExitOnInvalidHandleWithLastError(hFile, hr, "failed to open file for rollback: %ls", pwzFileName);
+
+            // Write out the old data
+            hr = FileWriteHandle(hFile, pbData, cbData);
+            ExitOnFailure(hr, "failed to write to file during rollback: %ls", pwzFileName);
+
+            ReleaseFile(hFile);
+            hFile = INVALID_HANDLE_VALUE;
+
+            // Restore the modified date if we managed to capture it.
+            if (fPreserveTime)
+            {
+                hr = FileSetTime(normFile.c_str(), NULL, NULL, &ft);
+                ExitOnFailure(hr, "Failed to set modified date of file %ls", pwzFileName);
+            }
         }
 
         // Clean up for next iteration
