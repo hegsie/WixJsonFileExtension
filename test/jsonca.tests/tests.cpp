@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <iterator>
+#include <thread>
 
 struct TestResult
 {
@@ -954,6 +955,31 @@ static std::string XmlEscape(const std::string& s)
     return out;
 }
 
+static void Test_WriteJsonOutput_RetriesTransientFileLock()
+{
+    auto path = WriteTempJson("{\"a\":1}\n");
+
+    HANDLE hLock = ::CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(hLock != INVALID_HANDLE_VALUE);
+    if (hLock != INVALID_HANDLE_VALUE)
+    {
+        std::thread releaser([hLock]() {
+            ::Sleep(90);
+            ::CloseHandle(hLock);
+        });
+
+        HRESULT hr = UpdateJsonFile(path.c_str(), L"$.a", L"2", FlagFor(FLAG_SETVALUE), -1, L"");
+        releaser.join();
+        CHECK_HR(hr);
+
+        auto j = ReadJson(path);
+        CHECK(j["a"].as<int>() == 2);
+    }
+
+    RemoveFile(path);
+}
+
 static void WriteJUnit(const std::string& path)
 {
     int failures = 0;
@@ -1040,6 +1066,7 @@ int main(int argc, char** argv)
     RunTest("Encoding_PreservesUtf16BeBom", Test_Encoding_PreservesUtf16BeBom);
     RunTest("LongPath_NormalizeAndModify", Test_LongPath_NormalizeAndModify);
     RunTest("TransientFileLockError_Classification", Test_TransientFileLockError_Classification);
+    RunTest("WriteJsonOutput_RetriesTransientFileLock", Test_WriteJsonOutput_RetriesTransientFileLock);
 
     std::string out = (argc > 1) ? argv[1] : "cpp-tests.xml";
     WriteJUnit(out);

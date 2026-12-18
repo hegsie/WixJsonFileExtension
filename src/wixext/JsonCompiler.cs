@@ -91,28 +91,6 @@ namespace Hegsie.Wix.JsonExtension
 							break;
 					}
 					break;
-				case "JsonTransaction":
-					string componentId2 = context["ComponentId"];
-					string directoryId2 = context["DirectoryId"];
-					switch (element.Name.LocalName)
-					{
-						case "JsonFile":
-							ParseJsonFileElement(intermediate, element, componentId2, directoryId2, section);
-							break;
-						case "AppSettings":
-							ParseAppSettingsElement(element, componentId2, directoryId2, section);
-							break;
-						case "ConnectionString":
-							ParseConnectionStringElement(element, componentId2, directoryId2, section);
-							break;
-						case "LoggingLevel":
-							ParseLoggingLevelElement(element, componentId2, directoryId2, section);
-							break;
-						default:
-							ParseHelper.UnexpectedElement(parentElement, element);
-							break;
-					}
-					break;
 				default:
 					ParseHelper.UnexpectedElement(parentElement, element);
 					break;
@@ -260,23 +238,7 @@ namespace Hegsie.Wix.JsonExtension
 								break;
 							case "OnlyIfExists":
 								// Optional attribute to only perform the action if the element path already exists
-								string onlyIfExistsValue = ParseHelper.GetAttributeValue(sourceLineNumbers, attribute);
-								if (!string.IsNullOrEmpty(onlyIfExistsValue))
-								{
-									if (onlyIfExistsValue.Equals("yes", System.StringComparison.OrdinalIgnoreCase))
-									{
-										onlyIfExists = true;
-									}
-									else if (onlyIfExistsValue.Equals("no", System.StringComparison.OrdinalIgnoreCase))
-									{
-										onlyIfExists = false;
-									}
-									else
-									{
-										Messaging.Write(ErrorMessages.IllegalAttributeValue(sourceLineNumbers, node.Name.ToString(),
-											"OnlyIfExists", onlyIfExistsValue, "yes", "no"));
-									}
-								}
+								onlyIfExists = ParseYesNo(node, sourceLineNumbers, attribute, "OnlyIfExists");
 								break;
 							case "OnlyIfNotExists":
 								// Optional attribute to only perform the action if the element path does not already exist
@@ -309,6 +271,7 @@ namespace Hegsie.Wix.JsonExtension
 				flags |= (int)JsonFlags.SetValue;
 			}
 
+			string rawValueBeforeEscape = value;
 			if (!formatted)
 			{
 				// The Value column is validated by ICE03 as a Formatted string, so a literal value is
@@ -349,14 +312,6 @@ namespace Hegsie.Wix.JsonExtension
 				{
 					createBackup = transactionDefaults.CreateBackup.Value;
 				}
-				if (string.IsNullOrEmpty(backupSuffix) && !string.IsNullOrEmpty(transactionDefaults.BackupSuffix))
-				{
-					backupSuffix = transactionDefaults.BackupSuffix;
-				}
-				if (!restoreOnUninstall.HasValue && transactionDefaults.RestoreOnUninstall.HasValue)
-				{
-					restoreOnUninstall = transactionDefaults.RestoreOnUninstall.Value;
-				}
 				if (!on.HasValue && transactionDefaults.On.HasValue)
 				{
 					on = transactionDefaults.On.Value;
@@ -377,6 +332,17 @@ namespace Hegsie.Wix.JsonExtension
 
 			JsonTiming resolvedOn = on ?? JsonTiming.Install;
 			bool resolvedCreateBackup = createBackup ?? false;
+			if (transactionDefaults != null && resolvedCreateBackup)
+			{
+				if (string.IsNullOrEmpty(backupSuffix) && !string.IsNullOrEmpty(transactionDefaults.BackupSuffix))
+				{
+					backupSuffix = transactionDefaults.BackupSuffix;
+				}
+				if (!restoreOnUninstall.HasValue && transactionDefaults.RestoreOnUninstall.HasValue)
+				{
+					restoreOnUninstall = transactionDefaults.RestoreOnUninstall.Value;
+				}
+			}
 			bool resolvedRestoreOnUninstall = restoreOnUninstall ?? false;
 			bool resolvedOnlyIfExists = onlyIfExists ?? false;
 			bool resolvedOnlyIfNotExists = onlyIfNotExists ?? false;
@@ -465,7 +431,7 @@ namespace Hegsie.Wix.JsonExtension
 			}
 
 			// Validate required attributes and common issues
-			ValidateJsonFileElement(node, sourceLineNumbers, action, file, elementPath, value, property, formatted, resolvedSensitive, section);
+			ValidateJsonFileElement(node, sourceLineNumbers, action, file, elementPath, formatted ? value : rawValueBeforeEscape, property, formatted, resolvedSensitive, section);
 
 			if (Messaging.EncounteredError)
 			{
@@ -730,13 +696,16 @@ namespace Hegsie.Wix.JsonExtension
 				ValidateElementPath(node, sourceLineNumbers, elementPath, action);
 			}
 
-			// Validate property references in Value attribute (only when MSI-formatted)
-			if (formatted && !string.IsNullOrEmpty(value))
+			// Validate property references in Value attribute
+			if (!string.IsNullOrEmpty(value))
 			{
-				ValidatePropertyReferences(node, sourceLineNumbers, value, "Value");
-				if (sensitive)
+				if (formatted)
 				{
-					ValidateSensitivePropertyReferences(node, sourceLineNumbers, value, section);
+					ValidatePropertyReferences(node, sourceLineNumbers, value, "Value");
+				}
+				else
+				{
+					ValidateUnformattedPropertyReferences(node, sourceLineNumbers, value);
 				}
 			}
 
@@ -896,6 +865,27 @@ namespace Hegsie.Wix.JsonExtension
 				{
 					Messaging.Write(WarningMessages.PropertyReferenceShouldBeUppercase(sourceLineNumbers, 
 						node.Name.ToString(), attributeName, propertyRef));
+				}
+			}
+		}
+
+		/// <summary>
+		/// Warns when Formatted="no" is paired with an MSI-property-like token such as [DB_HOST].
+		/// </summary>
+		internal void ValidateUnformattedPropertyReferences(XElement node, SourceLineNumber sourceLineNumbers, string rawValue)
+		{
+			if (string.IsNullOrEmpty(rawValue))
+			{
+				return;
+			}
+
+			var matches = PropertyReferencePattern.Matches(rawValue);
+			foreach (Match match in matches)
+			{
+				string token = match.Groups[1].Value;
+				if (!string.IsNullOrEmpty(token) && (char.IsLetter(token[0]) || token[0] == '_') && IsValidPropertyName(token))
+				{
+					Messaging.Write(WarningMessages.UnformattedPropertyReference(sourceLineNumbers, node.Name.ToString(), token));
 				}
 			}
 		}
@@ -1158,7 +1148,6 @@ namespace Hegsie.Wix.JsonExtension
 			if (sensitive)
 			{
 				flags |= (int)JsonFlags.Sensitive;
-				ValidateSensitivePropertyReferences(node, sourceLineNumbers, value, section);
 			}
 			if (createBackup)
 			{
@@ -1174,6 +1163,14 @@ namespace Hegsie.Wix.JsonExtension
 			}
 			else
 			{
+				if (!string.IsNullOrEmpty(backupSuffix))
+				{
+					Messaging.Write(ErrorMessages.IllegalAttributeWithoutOtherAttributes(sourceLineNumbers, node.Name.ToString(), "BackupSuffix", "CreateBackup"));
+				}
+				if (restoreOnUninstall)
+				{
+					Messaging.Write(ErrorMessages.IllegalAttributeWithoutOtherAttributes(sourceLineNumbers, node.Name.ToString(), "RestoreOnUninstall", "CreateBackup"));
+				}
 				backupSuffix = null;
 			}
 
@@ -1241,25 +1238,7 @@ namespace Hegsie.Wix.JsonExtension
 							sequence = ToNullableInt(ParseHelper.GetAttributeValue(sourceLineNumbers, attribute));
 							break;
 						case "CreateIfMissing":
-							string createValue = ParseHelper.GetAttributeValue(sourceLineNumbers, attribute);
-							if (string.IsNullOrEmpty(createValue))
-							{
-								createIfMissing = true; // Default to true if not specified
-							}
-							else if (createValue.Equals("yes", System.StringComparison.OrdinalIgnoreCase))
-							{
-								createIfMissing = true;
-							}
-							else if (createValue.Equals("no", System.StringComparison.OrdinalIgnoreCase))
-							{
-								createIfMissing = false;
-							}
-							else
-							{
-								Messaging.Write(ErrorMessages.IllegalAttributeValue(sourceLineNumbers, node.Name.ToString(),
-									"CreateIfMissing", createValue, "yes", "no"));
-								createIfMissing = false; // Default to false for invalid value
-							}
+							createIfMissing = ParseYesNo(node, sourceLineNumbers, attribute, "CreateIfMissing");
 							break;
 						case "Sensitive":
 							sensitive = ParseYesNo(node, sourceLineNumbers, attribute, "Sensitive");
