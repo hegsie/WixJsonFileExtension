@@ -88,6 +88,7 @@ const int FLAG_MERGEFILE = 17;          // action: mergeFile (RFC 7396 JSON Merg
 const int FLAG_ALLOWCOMMENTS = 18;      // modifier: AllowComments="yes" - strip // and /* */ comments and trailing commas on parse
 const int FLAG_CREATEFILE = 19;         // modifier: CreateFile="yes" - initialize missing target file with {} (or []) before transform
 const int FLAG_CREATEIFMISSING = 20;    // modifier: CreateIfMissing="yes" - create missing intermediate objects on deterministic setValue JSONPath
+const int FLAG_FILESENSITIVE = 21;      // internal deferred flag: target file has a Sensitive="yes" row (including readValue/other phase), mask snapshots
 
 const char* const JSON_SENSITIVE_MASK = "******";
 const wchar_t* const JSON_SENSITIVE_MASK_W = L"******";

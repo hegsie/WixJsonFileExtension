@@ -1277,6 +1277,30 @@ static void Test_SetValue_CreateIfMissing_CreatesArraysAndRejectsOutOfBounds()
     RemoveFile(path);
 }
 
+static void Test_MergeJson_RootPointer_WithExistenceGuards()
+{
+    std::wstring path = WriteTempJson("{\"a\":1}");
+    JSON_OPERATION_TRACE trace;
+
+    // OnlyIfExists on root pointer "/" must recognize the document root and apply the merge
+    HRESULT hr = UpdateJsonFile(path.c_str(), L"/", L"{\"b\":2}",
+        (1 << FLAG_MERGEJSON) | (1 << FLAG_ONLYIFEXISTS), -1, L"", 0, &trace);
+    CHECK(SUCCEEDED(hr));
+    CHECK(trace.outcome == "applied");
+    json j = ReadJson(path);
+    CHECK(j["a"].as<int>() == 1);
+    CHECK(j["b"].as<int>() == 2);
+
+    // OnlyIfNotExists on root pointer "/" must skip because the root exists
+    hr = UpdateJsonFile(path.c_str(), L"/", L"{\"c\":3}",
+        (1 << FLAG_MERGEJSON) | (1 << FLAG_ONLYIFNOTEXISTS), -1, L"", 0, &trace);
+    CHECK(SUCCEEDED(hr));
+    CHECK(trace.outcome == "skipped");
+    CHECK(!ReadJson(path).contains("c"));
+
+    RemoveFile(path);
+}
+
 static void WriteJUnit(const std::string& path)
 {
     int failures = 0;
@@ -1375,6 +1399,7 @@ int main(int argc, char** argv)
     RunTest("TryJsonPathToJsonPointer_DeterministicAndNonDeterministic", Test_TryJsonPathToJsonPointer_DeterministicAndNonDeterministic);
     RunTest("SetValue_CreateIfMissing_UpsertsNestedAndRejectsWildcard", Test_SetValue_CreateIfMissing_UpsertsNestedAndRejectsWildcard);
     RunTest("SetValue_CreateIfMissing_CreatesArraysAndRejectsOutOfBounds", Test_SetValue_CreateIfMissing_CreatesArraysAndRejectsOutOfBounds);
+    RunTest("MergeJson_RootPointer_WithExistenceGuards", Test_MergeJson_RootPointer_WithExistenceGuards);
 
     std::string out = (argc > 1) ? argv[1] : "cpp-tests.xml";
     WriteJUnit(out);

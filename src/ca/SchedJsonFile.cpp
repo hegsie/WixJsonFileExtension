@@ -192,19 +192,26 @@ static UINT SchedJsonFileCore(
         }
     }
 
-    // Track files that have any sensitive row (including readValue) so RestoreOnUninstall and
-    // whole-file/neighboring snapshots for that file are masked in the transform and verbose logs.
+    // Track files that have any sensitive row (including readValue or inactive/other-phase rows)
+    // so RestoreOnUninstall and neighboring writes on that file mask before/after snapshots.
     for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
     {
         std::bitset<32> flags(pxfc->iJsonFlags);
         if (flags.test(FLAG_SENSITIVE))
         {
             sensitiveFiles.insert(pxfc->pwzFile);
-            if (activeRows.count(pxfc) && !flags.test(FLAG_READVALUE) &&
-                JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
-            {
-                iOptions |= JSON_OPTION_HAS_SENSITIVE;
-            }
+        }
+    }
+
+    for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
+    {
+        std::bitset<32> flags(pxfc->iJsonFlags);
+        if (activeRows.count(pxfc) && !flags.test(FLAG_READVALUE) &&
+            JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase) &&
+            sensitiveFiles.count(pxfc->pwzFile))
+        {
+            iOptions |= JSON_OPTION_HAS_SENSITIVE;
+            break;
         }
     }
 
@@ -341,6 +348,10 @@ static UINT SchedJsonFileCore(
             {
                 iRecordFlags |= 1 << FLAG_CREATEBACKUP;
                 wzBackupSuffix = backup->second.c_str();
+            }
+            if (sensitiveFiles.count(pxfc->pwzFile))
+            {
+                iRecordFlags |= 1 << FLAG_FILESENSITIVE;
             }
 
             // readValue is handled by the immediate ReadValueJsonFile action, not the deferred one.

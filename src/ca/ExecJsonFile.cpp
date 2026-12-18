@@ -205,7 +205,7 @@ extern "C" UINT WINAPI ExecJsonFile(
         rec.culture = sczCulture ? sczCulture : L"";
         rec.isRestore = 0 != (iFlags & (1 << FLAG_RESTOREBACKUP)) && 0 == (iFlags & ((1 << FLAG_RESTOREBACKUP) - 1));
 
-        if (IsSensitiveFlags(rec.flags) && !rec.file.empty())
+        if ((IsSensitiveFlags(rec.flags) || 0 != (rec.flags & (1 << FLAG_FILESENSITIVE))) && !rec.file.empty())
         {
             sensitiveFiles.insert(NormalizeKey(rec.file));
         }

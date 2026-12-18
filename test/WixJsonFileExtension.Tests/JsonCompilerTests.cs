@@ -1029,6 +1029,29 @@ namespace WixJsonFileExtension.Tests
         }
 
         [Fact]
+        public void PreserveSettings_SensitiveAutoProperty_EmitsHiddenWixPropertySymbol()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "PreserveSettings",
+                new XAttribute("Id", "Secrets"),
+                new XAttribute("File", "[#AppSettings]"),
+                new XAttribute("ElementPath", "$.Secrets"),
+                new XAttribute("Sensitive", "yes"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+
+            var hiddenProp = Assert.Single(section.Symbols.OfType<WixPropertySymbol>());
+            Assert.Equal("WIXJSON_PRESERVE_SECRETS", hiddenProp.PropertyRef);
+            Assert.True(hiddenProp.Hidden);
+
+            var messaging = DispatchProxy.Create<IMessaging, CompilerProxy>();
+            ((CompilerProxy)(object)messaging).Recorded = recorded;
+            JsonWindowsInstallerBackendBinderExtension.ValidateSensitiveSymbols(section, messaging);
+            Assert.DoesNotContain(recorded.Warnings, w => w.Id == (int)Hegsie.Wix.JsonExtension.WarningMessages.Ids.SensitivePropertyShouldBeHidden);
+        }
+
+        [Fact]
         public void FlagsColumnDefinition_AllowsHighBitFlags()
         {
             var flagsCol = System.Array.Find(JsonFileTableDefinitions.JsonFile.Columns, c => c.Name == "Flags");

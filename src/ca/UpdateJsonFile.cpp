@@ -322,8 +322,14 @@ HRESULT UpdateJsonFile(
             }
 
             // Check whether the target path exists using the syntax appropriate to the action.
+            // Merge actions treat "" and "/" as the document root (matching MergeJsonPath.cpp).
             bool pathExists;
-            if (fPointer)
+            if ((flags.test(FLAG_MERGEJSON) || flags.test(FLAG_MERGEFILE)) &&
+                (elementPath.empty() || elementPath == "/"))
+            {
+                pathExists = true;
+            }
+            else if (fPointer)
             {
                 pathExists = jsonpointer::contains(j, elementPath);
             }
