@@ -93,8 +93,8 @@ HRESULT ReadJsonFileTable(
             WcaLog(LOGMSG_STANDARD, "WixJsonFile: WARNING - Path may contain unresolved properties: %ls", pwzData);
         }
 
-        hr = StringCchCopyW((*ppxfcTail)->wzFile, std::size((*ppxfcTail)->wzFile), pwzData);
-        ExitOnFailure(hr, "failed to copy xml file path")
+        hr = StrAllocString(&(*ppxfcTail)->pwzFile, pwzData, 0);
+        ExitOnFailure(hr, "failed to allocate buffer for json file path")
 
         // Get the table flags
         hr = WcaGetRecordInteger(hRec, jfqFlags, &(*ppxfcTail)->iJsonFlags);
@@ -206,6 +206,7 @@ void FreeJsonFileChangeList(
         pxfcNext = pxfc->pxfcNext;
 
         // Free dynamically allocated strings
+        ReleaseStr(pxfc->pwzFile);
         ReleaseStr(pxfc->pwzElementPath);
         ReleaseStr(pxfc->pwzValue);
         ReleaseStr(pxfc->pwzDefaultValue);

@@ -21,13 +21,19 @@ std::string DescribeJsonAtPath(__in_z LPCWSTR wzFile, const std::string& element
     const size_t cchMax = 2048;
     try
     {
-        if (NULL == wzFile || L'\0' == *wzFile || !fs::exists(fs::path(wzFile)))
+        if (NULL == wzFile || L'\0' == *wzFile)
         {
             return "<file not found>";
         }
 
-        std::ifstream is{ fs::path(wzFile) };
-        if (!is.is_open())
+        std::wstring normFile = NormalizeWindowsPath(wzFile);
+        if (!fs::exists(fs::path(normFile)))
+        {
+            return "<file not found>";
+        }
+
+        std::string utf8;
+        if (FAILED(ReadJsonTextUtf8(wzFile, utf8, NULL)))
         {
             return "<file not readable>";
         }
@@ -35,7 +41,7 @@ std::string DescribeJsonAtPath(__in_z LPCWSTR wzFile, const std::string& element
         json j;
         try
         {
-            j = json::parse(is);
+            j = json::parse(utf8);
         }
         catch (const std::exception&)
         {
@@ -138,17 +144,20 @@ HRESULT UpdateJsonFile(
     const bool fSensitive = flags.test(FLAG_SENSITIVE);
     const char* szAction = JsonActionName(iFlags);
 
-    // Check if OnlyIfExists flag is set
+    // Check if OnlyIfExists / OnlyIfNotExists flags are set
     bool onlyIfExists = flags.test(FLAG_ONLYIFEXISTS);
+    bool onlyIfNotExists = flags.test(FLAG_ONLYIFNOTEXISTS);
 
-    // OnlyIfExists applies to every write action: skip the operation unless the target path
-    // already exists. createJsonPointerValue uses JSON Pointer syntax; all other actions use JSONPath.
+    // OnlyIfExists / OnlyIfNotExists apply to every write action.
+    // createJsonPointerValue uses JSON Pointer syntax; all other actions use JSONPath.
     bool isWriteAction = flags.test(FLAG_SETVALUE) || flags.test(FLAG_CREATEVALUE) || flags.test(FLAG_REPLACEJSONVALUE) ||
                          flags.test(FLAG_DELETEVALUE) || flags.test(FLAG_APPENDARRAY) || flags.test(FLAG_INSERTARRAY) ||
                          flags.test(FLAG_REMOVEARRAYELEMENT) || flags.test(FLAG_DISTINCTVALUES);
 
+    std::wstring normFile = NormalizeWindowsPath(wzFile);
+
     // Check if file exists before attempting to parse
-    if (!fs::exists(fs::path(wzFile)))
+    if (!fs::exists(fs::path(normFile)))
     {
         // A missing file trivially means the target path does not exist, so OnlyIfExists
         // turns this into a successful no-op instead of a failed install.
@@ -163,7 +172,7 @@ HRESULT UpdateJsonFile(
         if (pTrace) { pTrace->before = "<file not found>"; }
 
         // Additional diagnostics (verbose so a failing install log is not flooded)
-        fs::path filePath(wzFile);
+        fs::path filePath(normFile);
         fs::path parentDir = filePath.parent_path();
         if (!parentDir.empty())
         {
@@ -243,55 +252,61 @@ HRESULT UpdateJsonFile(
         return FinishOperation(pTrace, "dry-run", S_OK, wzFile, elementPath, fPointer, false);
     }
 
-    if (onlyIfExists && isWriteAction)
+    if ((onlyIfExists || onlyIfNotExists) && isWriteAction)
     {
+        const char* szConditionName = onlyIfExists ? "OnlyIfExists" : "OnlyIfNotExists";
         try
         {
-            json j;
-            std::ifstream is{ fs::path(wzFile) };
-            if (is.is_open())
+            std::string utf8;
+            HRESULT hrRead = ReadJsonTextUtf8(wzFile, utf8, NULL);
+            if (FAILED(hrRead))
             {
-                try {
-                    is >> j;
-                }
-                catch (const std::exception& e) {
-                    is.close();
-                    WcaLog(LOGMSG_STANDARD, "WixJsonFile: Failed to parse JSON file for OnlyIfExists check: %ls. Error: %s", wzFile, e.what());
-                    return FinishOperation(pTrace, "failed", E_FAIL, wzFile, elementPath, fPointer, false);
-                }
-                is.close();
-                
-                // Check whether the target path exists using the syntax appropriate to the action.
-                bool pathExists;
-                if (flags.test(FLAG_CREATEVALUE))
-                {
-                    pathExists = jsonpointer::contains(j, elementPath);
-                }
-                else
-                {
-                    pathExists = !jsonpath::json_query(j, elementPath).empty();
-                }
+                WcaLog(LOGMSG_STANDARD, "WixJsonFile: Failed to open file for %s check: %ls", szConditionName, wzFile);
+                return FinishOperation(pTrace, "failed", hrRead, wzFile, elementPath, fPointer, false);
+            }
 
-                if (!pathExists)
-                {
-                    WcaLog(LOGMSG_STANDARD, "WixJsonFile: Skipping operation - path does not exist and OnlyIfExists=yes: '%ls'", wzElementPath);
-                    return FinishOperation(pTrace, "skipped", S_OK, wzFile, elementPath, fPointer, false); // Skip the operation but return success
-                }
+            json j;
+            try
+            {
+                j = json::parse(utf8);
+            }
+            catch (const std::exception& e)
+            {
+                WcaLog(LOGMSG_STANDARD, "WixJsonFile: Failed to parse JSON file for %s check: %ls. Error: %s", szConditionName, wzFile, e.what());
+                return FinishOperation(pTrace, "failed", E_FAIL, wzFile, elementPath, fPointer, false);
+            }
+
+            // Check whether the target path exists using the syntax appropriate to the action.
+            bool pathExists;
+            if (flags.test(FLAG_CREATEVALUE))
+            {
+                pathExists = jsonpointer::contains(j, elementPath);
             }
             else
             {
-                WcaLog(LOGMSG_STANDARD, "WixJsonFile: Failed to open file for OnlyIfExists check: %ls", wzFile);
-                return FinishOperation(pTrace, "failed", HRESULT_FROM_WIN32(ERROR_OPEN_FAILED), wzFile, elementPath, fPointer, false);
+                pathExists = !jsonpath::json_query(j, elementPath).empty();
+            }
+
+            if (onlyIfExists && !pathExists)
+            {
+                WcaLog(LOGMSG_STANDARD, "WixJsonFile: Skipping operation - path does not exist and OnlyIfExists=yes: '%ls'", wzElementPath);
+                return FinishOperation(pTrace, "skipped", S_OK, wzFile, elementPath, fPointer, false);
+            }
+
+            if (onlyIfNotExists && pathExists)
+            {
+                WcaLog(LOGMSG_STANDARD, "WixJsonFile: Skipping operation - path already exists and OnlyIfNotExists=yes: '%ls'", wzElementPath);
+                return FinishOperation(pTrace, "skipped", S_OK, wzFile, elementPath, fPointer, false);
             }
         }
         catch (const std::exception& e)
         {
-            WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error checking path existence for OnlyIfExists: %s", e.what());
+            WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error checking path existence for %s: %s", szConditionName, e.what());
             return FinishOperation(pTrace, "failed", E_FAIL, wzFile, elementPath, fPointer, false);
         }
         catch (...)
         {
-            WcaLog(LOGMSG_STANDARD, "WixJsonFile: Unknown error checking path existence for OnlyIfExists");
+            WcaLog(LOGMSG_STANDARD, "WixJsonFile: Unknown error checking path existence for %s", szConditionName);
             return FinishOperation(pTrace, "failed", E_FAIL, wzFile, elementPath, fPointer, false);
         }
     }

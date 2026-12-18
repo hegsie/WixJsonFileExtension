@@ -13,10 +13,11 @@ static HRESULT ScheduleFileRollback(
     LPBYTE pbData = NULL;
     SIZE_T cbData = 0;
 
-    // If the file already exists, save its state for rollback
-    if (FileExistsEx(wzFile, NULL))
+        // If the file already exists, save its state for rollback
+    std::wstring normFile = NormalizeWindowsPath(wzFile);
+    if (FileExistsEx(normFile.c_str(), NULL))
     {
-        hr = FileRead(&pbData, &cbData, wzFile);
+        hr = FileRead(&pbData, &cbData, normFile.c_str());
         ExitOnFailure(hr, "failed to read file for rollback: %ls", wzFile);
 
         hr = WcaWriteStringToCaData(wzFile, ppwzRollbackCustomActionData);
@@ -135,7 +136,7 @@ static UINT SchedJsonFileCore(
         std::bitset<32> flags(pxfc->iJsonFlags);
         if (flags.test(FLAG_SENSITIVE) && !flags.test(FLAG_READVALUE))
         {
-            sensitiveFiles.insert(pxfc->wzFile);
+            sensitiveFiles.insert(pxfc->pwzFile);
             if (JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
             {
                 iOptions |= JSON_OPTION_HAS_SENSITIVE;
@@ -150,7 +151,7 @@ static UINT SchedJsonFileCore(
             std::bitset<32> flags(pxfc->iJsonFlags);
             if (flags.test(FLAG_RESTOREBACKUP) &&
                 JsonRowRunsInPhase(TIMING_UNINSTALL, pxfc->isInstalled, pxfc->isAction, jpUninstall) &&
-                sensitiveFiles.count(pxfc->wzFile))
+                sensitiveFiles.count(pxfc->pwzFile))
             {
                 iOptions |= JSON_OPTION_HAS_SENSITIVE;
                 break;
@@ -180,25 +181,25 @@ static UINT SchedJsonFileCore(
             {
                 continue;
             }
-            if (!restoreFiles.insert(pxfc->wzFile).second)
+            if (!restoreFiles.insert(pxfc->pwzFile).second)
             {
                 continue;
             }
 
-            WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Scheduling restore of '%ls' from its backup", pxfc->wzFile);
+            WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Scheduling restore of '%ls' from its backup", pxfc->pwzFile);
 
-            if (!(iOptions & JSON_OPTION_DRYRUN) && capturedFiles.insert(pxfc->wzFile).second)
+            if (!(iOptions & JSON_OPTION_DRYRUN) && capturedFiles.insert(pxfc->pwzFile).second)
             {
-                hr = ScheduleFileRollback(pxfc->wzFile, &pwzRollbackCustomActionData);
-                ExitOnFailure(hr, "failed to schedule rollback for file: %ls", pxfc->wzFile);
+                hr = ScheduleFileRollback(pxfc->pwzFile, &pwzRollbackCustomActionData);
+                ExitOnFailure(hr, "failed to schedule rollback for file: %ls", pxfc->pwzFile);
                 ++cUniqueFiles;
                 fScheduledRollback = TRUE;
             }
 
-            int iRestoreFlags = (1 << FLAG_RESTOREBACKUP) | (sensitiveFiles.count(pxfc->wzFile) ? (1 << FLAG_SENSITIVE) : 0);
+            int iRestoreFlags = (1 << FLAG_RESTOREBACKUP) | (sensitiveFiles.count(pxfc->pwzFile) ? (1 << FLAG_SENSITIVE) : 0);
             hr = WcaWriteIntegerToCaData(iRestoreFlags, &pwzCustomActionData);
             ExitOnFailure(hr, "failed to write restore flags to custom action data")
-            hr = WcaWriteStringToCaData(pxfc->wzFile, &pwzCustomActionData);
+            hr = WcaWriteStringToCaData(pxfc->pwzFile, &pwzCustomActionData);
             ExitOnFailure(hr, "failed to write restore file to custom action data")
             hr = WcaWriteStringToCaData(L"", &pwzCustomActionData);
             ExitOnFailure(hr, "failed to write restore element path to custom action data")
@@ -228,7 +229,7 @@ static UINT SchedJsonFileCore(
         if (flags.test(FLAG_CREATEBACKUP) && !flags.test(FLAG_READVALUE) &&
             JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
         {
-            backupFiles.emplace(pxfc->wzFile, pxfc->pwzBackupSuffix ? pxfc->pwzBackupSuffix : L"");
+            backupFiles.emplace(pxfc->pwzFile, pxfc->pwzBackupSuffix ? pxfc->pwzBackupSuffix : L"");
         }
     }
 
@@ -241,7 +242,7 @@ static UINT SchedJsonFileCore(
             std::bitset<32> flags(pxfc->iJsonFlags);
             int iRecordFlags = pxfc->iJsonFlags;
             LPCWSTR wzBackupSuffix = pxfc->pwzBackupSuffix ? pxfc->pwzBackupSuffix : L"";
-            auto backup = backupFiles.find(pxfc->wzFile);
+            auto backup = backupFiles.find(pxfc->pwzFile);
             if (backup != backupFiles.end())
             {
                 iRecordFlags |= 1 << FLAG_CREATEBACKUP;
@@ -259,7 +260,7 @@ static UINT SchedJsonFileCore(
                   flags.test(FLAG_CREATEVALUE) || flags.test(FLAG_APPENDARRAY) || flags.test(FLAG_INSERTARRAY) ||
                   flags.test(FLAG_REMOVEARRAYELEMENT) || flags.test(FLAG_DISTINCTVALUES)))
             {
-                WcaLog(LOGMSG_VERBOSE, "Unknown or no action flag set, skipping entry for file: %ls", pxfc->wzFile);
+                WcaLog(LOGMSG_VERBOSE, "Unknown or no action flag set, skipping entry for file: %ls", pxfc->pwzFile);
                 continue;
             }
 
@@ -268,21 +269,21 @@ static UINT SchedJsonFileCore(
             hr = WcaWriteIntegerToCaData(iRecordFlags, &pwzCustomActionData);
             ExitOnFailure(hr, "failed to write flags to custom action data")
             WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Scheduling %s-time operation (flags=%d, on=%d) for file: %ls",
-                jpUninstall == phase ? "uninstall" : "install", iRecordFlags, pxfc->iOn, pxfc->wzFile);
+                jpUninstall == phase ? "uninstall" : "install", iRecordFlags, pxfc->iOn, pxfc->pwzFile);
 
             // Schedule rollback for this file if we haven't already. A dry run writes nothing, so
             // there is nothing to roll back (and capturing every file would be wasted work).
-            if (!(iOptions & JSON_OPTION_DRYRUN) && capturedFiles.insert(pxfc->wzFile).second)
+            if (!(iOptions & JSON_OPTION_DRYRUN) && capturedFiles.insert(pxfc->pwzFile).second)
             {
-                hr = ScheduleFileRollback(pxfc->wzFile, &pwzRollbackCustomActionData);
-                ExitOnFailure(hr, "failed to schedule rollback for file: %ls", pxfc->wzFile);
+                hr = ScheduleFileRollback(pxfc->pwzFile, &pwzRollbackCustomActionData);
+                ExitOnFailure(hr, "failed to schedule rollback for file: %ls", pxfc->pwzFile);
 
                 ++cUniqueFiles;
                 fScheduledRollback = TRUE;
             }
 
-            hr = WcaWriteStringToCaData(pxfc->wzFile, &pwzCustomActionData);
-            ExitOnFailure(hr, "failed to write file to custom action data: %ls", pxfc->wzFile)
+            hr = WcaWriteStringToCaData(pxfc->pwzFile, &pwzCustomActionData);
+            ExitOnFailure(hr, "failed to write file to custom action data: %ls", pxfc->pwzFile)
 
             hr = WcaWriteStringToCaData(pxfc->pwzElementPath, &pwzCustomActionData);
             WcaLog(LOGMSG_VERBOSE, "Element path: %ls", pxfc->pwzElementPath);

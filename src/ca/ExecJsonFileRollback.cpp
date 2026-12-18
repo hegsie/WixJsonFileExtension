@@ -44,9 +44,11 @@ extern "C" UINT WINAPI ExecJsonFileRollback(
 
         WcaLog(LOGMSG_VERBOSE, "Rolling back JSON file: %ls", pwzFileName);
 
+        std::wstring normFile = NormalizeWindowsPath(pwzFileName);
+
         // Preserve the modified date on rollback. A failure here is non-fatal: still restore
         // the file contents, just without preserving the timestamp.
-        BOOL fPreserveTime = SUCCEEDED(FileGetTime(pwzFileName, NULL, NULL, &ft));
+        BOOL fPreserveTime = SUCCEEDED(FileGetTime(normFile.c_str(), NULL, NULL, &ft));
         if (!fPreserveTime)
         {
             WcaLog(LOGMSG_STANDARD, "Warning: failed to get modified date of file %ls; rollback will not preserve its timestamp", pwzFileName);
@@ -54,7 +56,7 @@ extern "C" UINT WINAPI ExecJsonFileRollback(
 
         // Open the file. CREATE_ALWAYS (rather than TRUNCATE_EXISTING) so the captured contents
         // are restored even if the file was deleted between scheduling and rollback.
-        hFile = ::CreateFileW(pwzFileName, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        hFile = ::CreateFileW(normFile.c_str(), GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         ExitOnInvalidHandleWithLastError(hFile, hr, "failed to open file for rollback: %ls", pwzFileName);
 
         // Write out the old data
@@ -67,7 +69,7 @@ extern "C" UINT WINAPI ExecJsonFileRollback(
         // Restore the modified date if we managed to capture it.
         if (fPreserveTime)
         {
-            hr = FileSetTime(pwzFileName, NULL, NULL, &ft);
+            hr = FileSetTime(normFile.c_str(), NULL, NULL, &ft);
             ExitOnFailure(hr, "Failed to set modified date of file %ls", pwzFileName);
         }
 

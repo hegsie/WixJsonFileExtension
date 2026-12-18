@@ -8,27 +8,261 @@
 #define REPLACEFILE_IGNORE_ACL_ERRORS 0x00000004
 #endif
 
+static const int FILE_LOCK_MAX_ATTEMPTS = 5;
+static const DWORD FILE_LOCK_INITIAL_DELAY_MS = 25;
+
+bool IsTransientFileLockError(DWORD dwError)
+{
+    return dwError == ERROR_SHARING_VIOLATION ||
+           dwError == ERROR_LOCK_VIOLATION ||
+           dwError == ERROR_ACCESS_DENIED;
+}
+
+// Adds the Windows extended-length prefix (\\?\ or \\?\UNC\) when an absolute path approaches
+// or exceeds MAX_PATH (leaving headroom for temporary suffixes such as ".wixjson.tmp").
+std::wstring NormalizeWindowsPath(__in_z LPCWSTR wzPath)
+{
+    if (NULL == wzPath || L'\0' == *wzPath)
+    {
+        return L"";
+    }
+
+    std::wstring path(wzPath);
+    if (path.rfind(L"\\\\?\\", 0) == 0 || path.rfind(L"\\\\.\\", 0) == 0)
+    {
+        return path;
+    }
+
+    if (path.size() < static_cast<size_t>(MAX_PATH - 16))
+    {
+        return path;
+    }
+
+    // Extended-length paths require backslashes.
+    for (wchar_t& ch : path)
+    {
+        if (ch == L'/')
+        {
+            ch = L'\\';
+        }
+    }
+
+    if (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\')
+    {
+        return L"\\\\?\\UNC\\" + path.substr(2);
+    }
+
+    if (path.size() >= 3 && path[1] == L':' && path[2] == L'\\')
+    {
+        return L"\\\\?\\" + path;
+    }
+
+    return path;
+}
+
+// Reads a JSON file's raw bytes with bounded retry on transient sharing violations, detects its
+// BOM/encoding (UTF-8, UTF-8 with BOM, UTF-16LE, UTF-16BE), and decodes the content to UTF-8.
+HRESULT ReadJsonTextUtf8(__in_z LPCWSTR wzFile, std::string& utf8Out, __out_opt eJsonEncoding* pEncoding)
+{
+    utf8Out.clear();
+    if (pEncoding)
+    {
+        *pEncoding = jeUtf8;
+    }
+
+    if (NULL == wzFile || L'\0' == *wzFile)
+    {
+        return E_INVALIDARG;
+    }
+
+    std::wstring normPath = NormalizeWindowsPath(wzFile);
+    HANDLE hFile = INVALID_HANDLE_VALUE;
+    DWORD dwLastError = ERROR_SUCCESS;
+
+    for (int attempt = 0; attempt < FILE_LOCK_MAX_ATTEMPTS; ++attempt)
+    {
+        hFile = ::CreateFileW(normPath.c_str(), GENERIC_READ,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hFile != INVALID_HANDLE_VALUE)
+        {
+            break;
+        }
+
+        dwLastError = ::GetLastError();
+        if (!IsTransientFileLockError(dwLastError) || attempt + 1 >= FILE_LOCK_MAX_ATTEMPTS)
+        {
+            return HRESULT_FROM_WIN32(dwLastError ? dwLastError : ERROR_OPEN_FAILED);
+        }
+
+        ::Sleep(FILE_LOCK_INITIAL_DELAY_MS << attempt);
+    }
+
+    std::string raw;
+    LARGE_INTEGER fileSize{};
+    if (::GetFileSizeEx(hFile, &fileSize) && fileSize.QuadPart > 0)
+    {
+        raw.reserve(static_cast<size_t>(fileSize.QuadPart));
+    }
+
+    char buffer[8192];
+    DWORD cbRead = 0;
+    BOOL fReadOk = TRUE;
+    while ((fReadOk = ::ReadFile(hFile, buffer, sizeof(buffer), &cbRead, NULL)) != FALSE && cbRead > 0)
+    {
+        raw.append(buffer, cbRead);
+    }
+    DWORD dwReadError = fReadOk ? ERROR_SUCCESS : ::GetLastError();
+    ::CloseHandle(hFile);
+
+    if (!fReadOk)
+    {
+        return HRESULT_FROM_WIN32(dwReadError ? dwReadError : ERROR_READ_FAULT);
+    }
+
+    eJsonEncoding encoding = jeUtf8;
+    if (raw.size() >= 3 &&
+        static_cast<unsigned char>(raw[0]) == 0xEF &&
+        static_cast<unsigned char>(raw[1]) == 0xBB &&
+        static_cast<unsigned char>(raw[2]) == 0xBF)
+    {
+        encoding = jeUtf8Bom;
+        utf8Out.assign(raw.data() + 3, raw.size() - 3);
+    }
+    else if (raw.size() >= 2 &&
+             static_cast<unsigned char>(raw[0]) == 0xFF &&
+             static_cast<unsigned char>(raw[1]) == 0xFE)
+    {
+        encoding = jeUtf16Le;
+        size_t cch = (raw.size() - 2) / 2;
+        std::wstring wide(cch, L'\0');
+        for (size_t i = 0; i < cch; ++i)
+        {
+            unsigned char lo = static_cast<unsigned char>(raw[2 + i * 2]);
+            unsigned char hi = static_cast<unsigned char>(raw[2 + i * 2 + 1]);
+            wide[i] = static_cast<wchar_t>(lo | (hi << 8));
+        }
+        HRESULT hr = WideToUtf8(wide.c_str(), utf8Out);
+        if (FAILED(hr))
+        {
+            return hr;
+        }
+    }
+    else if (raw.size() >= 2 &&
+             static_cast<unsigned char>(raw[0]) == 0xFE &&
+             static_cast<unsigned char>(raw[1]) == 0xFF)
+    {
+        encoding = jeUtf16Be;
+        size_t cch = (raw.size() - 2) / 2;
+        std::wstring wide(cch, L'\0');
+        for (size_t i = 0; i < cch; ++i)
+        {
+            unsigned char hi = static_cast<unsigned char>(raw[2 + i * 2]);
+            unsigned char lo = static_cast<unsigned char>(raw[2 + i * 2 + 1]);
+            wide[i] = static_cast<wchar_t>(lo | (hi << 8));
+        }
+        HRESULT hr = WideToUtf8(wide.c_str(), utf8Out);
+        if (FAILED(hr))
+        {
+            return hr;
+        }
+    }
+    else
+    {
+        utf8Out.swap(raw);
+    }
+
+    if (pEncoding)
+    {
+        *pEncoding = encoding;
+    }
+    return S_OK;
+}
+
+HRESULT ReadJsonDocument(__in_z LPCWSTR wzFile, json& out)
+{
+    std::string utf8;
+    HRESULT hr = ReadJsonTextUtf8(wzFile, utf8, NULL);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    out = json::parse(utf8);
+    return S_OK;
+}
+
+std::string EncodeJsonBytes(const std::string& utf8Text, eJsonEncoding encoding)
+{
+    if (encoding == jeUtf8)
+    {
+        return utf8Text;
+    }
+
+    if (encoding == jeUtf8Bom)
+    {
+        std::string out;
+        out.reserve(3 + utf8Text.size());
+        out.push_back(static_cast<char>(0xEF));
+        out.push_back(static_cast<char>(0xBB));
+        out.push_back(static_cast<char>(0xBF));
+        out.append(utf8Text);
+        return out;
+    }
+
+    std::wstring wide;
+    if (FAILED(Utf8ToWide(utf8Text.c_str(), wide)))
+    {
+        return utf8Text;
+    }
+
+    std::string out;
+    out.reserve(2 + wide.size() * 2);
+    if (encoding == jeUtf16Le)
+    {
+        out.push_back(static_cast<char>(0xFF));
+        out.push_back(static_cast<char>(0xFE));
+        for (wchar_t wc : wide)
+        {
+            out.push_back(static_cast<char>(wc & 0xFF));
+            out.push_back(static_cast<char>((wc >> 8) & 0xFF));
+        }
+    }
+    else
+    {
+        out.push_back(static_cast<char>(0xFE));
+        out.push_back(static_cast<char>(0xFF));
+        for (wchar_t wc : wide)
+        {
+            out.push_back(static_cast<char>((wc >> 8) & 0xFF));
+            out.push_back(static_cast<char>(wc & 0xFF));
+        }
+    }
+    return out;
+}
+
 // The formatting conventions of an existing file, so a rewrite changes only the values and not
 // every line of a source-controlled configuration file: the indentation unit (tabs, or a number
-// of spaces), the line ending, and whether the file ends with a newline. Defaults (4 spaces,
-// CRLF, no trailing newline) match what was always written when nothing can be detected.
+// of spaces), the line ending, whether the file ends with a newline, and the original encoding/BOM.
+// Defaults (4 spaces, CRLF, no trailing newline, UTF-8 without BOM) match what was always written
+// when nothing can be detected.
 JSON_FILE_FORMAT DetectJsonFileFormat(__in_z LPCWSTR wzFile)
 {
     JSON_FILE_FORMAT format;
     format.indent = "    ";
     format.crlf = true;
     format.trailingNewline = false;
+    format.encoding = jeUtf8;
 
     try
     {
-        if (NULL == wzFile || L'\0' == *wzFile || !fs::exists(fs::path(wzFile)))
+        if (NULL == wzFile || L'\0' == *wzFile)
         {
             return format;
         }
 
-        std::ifstream is(fs::path(wzFile), std::ios::binary);
-        std::string text((std::istreambuf_iterator<char>(is)), std::istreambuf_iterator<char>());
-        if (text.empty())
+        std::string text;
+        if (FAILED(ReadJsonTextUtf8(wzFile, text, &format.encoding)) || text.empty())
         {
             return format;
         }
@@ -117,22 +351,38 @@ HRESULT WriteJsonOutput(__in_z LPCWSTR wzFile, const json& j)
             return E_INVALIDARG;
         }
 
-        std::string serialized = SerializeJson(j, DetectJsonFileFormat(wzFile));
+        JSON_FILE_FORMAT format = DetectJsonFileFormat(wzFile);
+        std::string serialized = EncodeJsonBytes(SerializeJson(j, format), format.encoding);
 
-        fs::path targetPath(wzFile);
+        fs::path targetPath(NormalizeWindowsPath(wzFile));
         fs::path tempPath = targetPath;
         tempPath += L".wixjson.tmp";
 
         {
-            // Binary mode: the line endings were chosen above to match the existing file.
-            std::ofstream os(tempPath, std::ios_base::out | std::ios_base::trunc | std::ios_base::binary);
+            // Binary mode: the line endings and encoding/BOM were chosen above to match the existing file.
+            std::ofstream os;
+            for (int attempt = 0; attempt < FILE_LOCK_MAX_ATTEMPTS; ++attempt)
+            {
+                os.open(tempPath, std::ios_base::out | std::ios_base::trunc | std::ios_base::binary);
+                if (os.is_open())
+                {
+                    break;
+                }
+                DWORD dwOpenError = ::GetLastError();
+                if (!IsTransientFileLockError(dwOpenError) || attempt + 1 >= FILE_LOCK_MAX_ATTEMPTS)
+                {
+                    break;
+                }
+                ::Sleep(FILE_LOCK_INITIAL_DELAY_MS << attempt);
+            }
+
             if (!os.is_open())
             {
                 WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - Failed to create temporary file for '%ls'", wzFile);
                 return HRESULT_FROM_WIN32(ERROR_OPEN_FAILED);
             }
 
-            os << serialized;
+            os.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
             os.close();
             if (os.fail())
             {
@@ -143,23 +393,46 @@ HRESULT WriteJsonOutput(__in_z LPCWSTR wzFile, const json& j)
             }
         }
 
-        if (!::ReplaceFileW(targetPath.c_str(), tempPath.c_str(), NULL,
-                            REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS, NULL, NULL))
+        bool fReplaced = false;
+        DWORD dwError = ERROR_SUCCESS;
+        DWORD dwMoveError = ERROR_SUCCESS;
+        for (int attempt = 0; attempt < FILE_LOCK_MAX_ATTEMPTS; ++attempt)
         {
-            DWORD dwError = ::GetLastError();
+            if (::ReplaceFileW(targetPath.c_str(), tempPath.c_str(), NULL,
+                               REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS, NULL, NULL))
+            {
+                fReplaced = true;
+                break;
+            }
+
+            dwError = ::GetLastError();
 
             // ReplaceFileW requires the target to exist; fall back to a move when it does not
             // (or when the volume rejects the replace for another transient reason).
-            if (!::MoveFileExW(tempPath.c_str(), targetPath.c_str(),
-                               MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            if (::MoveFileExW(tempPath.c_str(), targetPath.c_str(),
+                              MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
             {
-                DWORD dwMoveError = ::GetLastError();
-                WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - Failed to replace file '%ls' (replace error=%u, move error=%u)",
-                       wzFile, dwError, dwMoveError);
-                std::error_code ec;
-                fs::remove(tempPath, ec);
-                return HRESULT_FROM_WIN32(dwMoveError ? dwMoveError : ERROR_WRITE_FAULT);
+                fReplaced = true;
+                break;
             }
+
+            dwMoveError = ::GetLastError();
+            if ((!IsTransientFileLockError(dwError) && !IsTransientFileLockError(dwMoveError)) ||
+                attempt + 1 >= FILE_LOCK_MAX_ATTEMPTS)
+            {
+                break;
+            }
+
+            ::Sleep(FILE_LOCK_INITIAL_DELAY_MS << attempt);
+        }
+
+        if (!fReplaced)
+        {
+            WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - Failed to replace file '%ls' (replace error=%u, move error=%u)",
+                   wzFile, dwError, dwMoveError);
+            std::error_code ec;
+            fs::remove(tempPath, ec);
+            return HRESULT_FROM_WIN32(dwMoveError ? dwMoveError : ERROR_WRITE_FAULT);
         }
 
         return S_OK;

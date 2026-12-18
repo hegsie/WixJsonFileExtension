@@ -75,7 +75,8 @@ extern "C" UINT WINAPI ExecJsonFile(
         // Check if file exists before attempting operations
         if (sczFile && *sczFile)
         {
-            DWORD dwAttrib = ::GetFileAttributesW(sczFile);
+            std::wstring normFile = NormalizeWindowsPath(sczFile);
+            DWORD dwAttrib = ::GetFileAttributesW(normFile.c_str());
             if (dwAttrib == INVALID_FILE_ATTRIBUTES)
             {
                 DWORD dwError = ::GetLastError();

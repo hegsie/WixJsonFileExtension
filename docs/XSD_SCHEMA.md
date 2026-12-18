@@ -147,8 +147,8 @@ Groups multiple related JSON operations:
 - ✅ ElementPath documentation with JSONPath/JSONPointer examples
 - ✅ Value attribute contextual help
 - ✅ Sequence default value indication
-- ✅ OnlyIfExists yes/no enumeration
-- ✅ Sensitive yes/no enumeration for masking secrets in logs
+- ✅ OnlyIfExists and OnlyIfNotExists yes/no enumerations (mutually exclusive)
+- ✅ Sensitive yes/no enumeration for masking secrets in logs (with compile-time warning 7008 when referencing a non-`Hidden` property)
 
 ### AppSettings
 - ✅ Key attribute with dot-notation explanation

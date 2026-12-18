@@ -20,26 +20,23 @@ HRESULT DistinctJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath
             return E_INVALIDARG;
         }
 
-        if (fs::exists(fs::path(wzFile))) {
+        std::wstring normFile = NormalizeWindowsPath(wzFile);
+        if (fs::exists(fs::path(normFile))) {
             json j;
-            std::ifstream is{ fs::path(wzFile) };
-
-            if (!is.is_open())
+            try
             {
-                WcaLog(LOGMSG_STANDARD, "Failed to open file for reading: %ls", wzFile);
-                return HRESULT_FROM_WIN32(ERROR_OPEN_FAILED);
+                HRESULT hrRead = ReadJsonDocument(wzFile, j);
+                if (FAILED(hrRead))
+                {
+                    WcaLog(LOGMSG_STANDARD, "Failed to open file for reading: %ls (hr=0x%08X)", wzFile, static_cast<unsigned int>(hrRead));
+                    return hrRead;
+                }
             }
-
-            // Parse JSON with error handling
-            try {
-                is >> j;
-            }
-            catch (const std::exception& e) {
-                is.close();
+            catch (const std::exception& e)
+            {
                 WcaLog(LOGMSG_STANDARD, "Failed to parse JSON file: %ls. Error: %s", wzFile, e.what());
                 return E_FAIL;
             }
-            is.close();
 
             // Query the array using JSONPath
             auto query = jsonpath::json_query(j, sElementPath);

@@ -1,0 +1,550 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Xml.Linq;
+using Hegsie.Wix.JsonExtension;
+using Hegsie.Wix.JsonExtension.Table;
+using WixToolset.Data;
+using WixToolset.Data.Symbols;
+using WixToolset.Extensibility;
+using WixToolset.Extensibility.Data;
+using WixToolset.Extensibility.Services;
+using Xunit;
+
+namespace WixJsonFileExtension.Tests
+{
+    public class JsonCompilerTests
+    {
+        private static readonly XNamespace JsonNs = "http://schemas.hegsie.com/wix/JsonExtension";
+        private static readonly XNamespace WixNs = "http://wixtoolset.org/schemas/v4/wxs";
+
+        private sealed class RecordedMessages
+        {
+            public List<Message> Messages { get; } = new List<Message>();
+            public List<string> CustomActionRefs { get; } = new List<string>();
+            public bool EncounteredError => Messages.Any(m => m.Level == MessageLevel.Error);
+            public IEnumerable<Message> Warnings => Messages.Where(m => m.Level == MessageLevel.Warning);
+            public IEnumerable<Message> Errors => Messages.Where(m => m.Level == MessageLevel.Error);
+        }
+
+        private class CompilerProxy : DispatchProxy
+        {
+            public RecordedMessages Recorded { get; set; }
+
+            protected override object Invoke(MethodInfo targetMethod, object[] args)
+            {
+                switch (targetMethod.Name)
+                {
+                    case "Write":
+                        if (args.Length > 0 && args[0] is Message msg)
+                        {
+                            Recorded.Messages.Add(msg);
+                        }
+                        return null;
+                    case "get_EncounteredError":
+                        return Recorded.EncounteredError;
+                    case "get_ErrorCount":
+                        return Recorded.Errors.Count();
+                    case "get_Platform":
+                        return Platform.X64;
+                    case "get_Extensions":
+                        return Array.Empty<ICompilerExtension>();
+                    case "GetSourceLineNumbers":
+                        return new SourceLineNumber("test.wxs", 1);
+                    case "GetAttributeValue":
+                        return ((XAttribute)args[1])?.Value;
+                    case "GetAttributeIdentifier":
+                    {
+                        var attr = (XAttribute)args[1];
+                        return string.IsNullOrEmpty(attr?.Value) ? null : new Identifier(AccessModifier.Section, attr.Value);
+                    }
+                    case "GetAttributeYesNoValue":
+                    {
+                        var attr = (XAttribute)args[1];
+                        string val = attr?.Value ?? string.Empty;
+                        if (val.Equals("yes", StringComparison.OrdinalIgnoreCase) || val.Equals("true", StringComparison.OrdinalIgnoreCase))
+                            return YesNoType.Yes;
+                        if (val.Equals("no", StringComparison.OrdinalIgnoreCase) || val.Equals("false", StringComparison.OrdinalIgnoreCase))
+                            return YesNoType.No;
+                        Recorded.Messages.Add(ErrorMessages.IllegalAttributeValue(new SourceLineNumber("test.wxs", 1), attr?.Parent?.Name.LocalName ?? "", attr?.Name.LocalName ?? "", val, "yes", "no"));
+                        return YesNoType.IllegalValue;
+                    }
+                    case "CreateCustomActionReference":
+                        if (args.Length > 2 && args[2] is string caName)
+                        {
+                            Recorded.CustomActionRefs.Add(caName);
+                        }
+                        return null;
+                    case "UnexpectedAttribute":
+                    {
+                        var node = (XElement)args[0];
+                        var attr = (XAttribute)args[1];
+                        Recorded.Messages.Add(ErrorMessages.UnexpectedAttribute(new SourceLineNumber("test.wxs", 1), node.Name.ToString(), attr.Name.ToString()));
+                        return null;
+                    }
+                    case "UnexpectedElement":
+                    {
+                        var parent = (XElement)args[0];
+                        var child = (XElement)args[1];
+                        Recorded.Messages.Add(ErrorMessages.UnexpectedElement(new SourceLineNumber("test.wxs", 1), parent.Name.ToString(), child.Name.ToString()));
+                        return null;
+                    }
+                    default:
+                        return targetMethod.ReturnType.IsValueType ? Activator.CreateInstance(targetMethod.ReturnType) : null;
+                }
+            }
+        }
+
+        private static (JsonCompiler compiler, Intermediate intermediate, IntermediateSection section, RecordedMessages recorded) CreateHarness()
+        {
+            var recorded = new RecordedMessages();
+
+            var messaging = DispatchProxy.Create<IMessaging, CompilerProxy>();
+            ((CompilerProxy)(object)messaging).Recorded = recorded;
+
+            var parseHelper = DispatchProxy.Create<IParseHelper, CompilerProxy>();
+            ((CompilerProxy)(object)parseHelper).Recorded = recorded;
+
+            var context = DispatchProxy.Create<ICompileContext, CompilerProxy>();
+            ((CompilerProxy)(object)context).Recorded = recorded;
+
+            var compiler = new JsonCompiler();
+            // Inject BaseCompilerExtension's protected properties via reflection.
+            var baseType = typeof(BaseCompilerExtension);
+            baseType.GetProperty("Context", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public).SetValue(compiler, context);
+            baseType.GetProperty("Messaging", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public).SetValue(compiler, messaging);
+            baseType.GetProperty("ParseHelper", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public).SetValue(compiler, parseHelper);
+
+            var section = new IntermediateSection("TestSection", SectionType.Fragment);
+            var intermediate = new Intermediate("TestIntermediate", new[] { section }, new Dictionary<string, Localization>());
+            return (compiler, intermediate, section, recorded);
+        }
+
+        private static Dictionary<string, string> ComponentContext() =>
+            new Dictionary<string, string> { ["ComponentId"] = "Comp1", ["DirectoryId"] = "INSTALLFOLDER" };
+
+        [Fact]
+        public void OnlyIfNotExists_SetsFlagOnJsonFileSymbol()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "SetDefault"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", "createJsonPointerValue"),
+                new XAttribute("ElementPath", "/Defaults/Timeout"),
+                new XAttribute("Value", "30"),
+                new XAttribute("OnlyIfNotExists", "yes"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbol = Assert.Single(section.Symbols.OfType<JsonFileSymbol>());
+            Assert.True((symbol.Flags & (int)JsonFlags.OnlyIfNotExists) != 0);
+            Assert.True((symbol.Flags & (int)JsonFlags.OnlyIfExists) == 0);
+        }
+
+        [Fact]
+        public void OnlyIfNotExists_WithOnlyIfExists_ReportsError()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "Conflict"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", "setValue"),
+                new XAttribute("ElementPath", "$.a"),
+                new XAttribute("Value", "1"),
+                new XAttribute("OnlyIfExists", "yes"),
+                new XAttribute("OnlyIfNotExists", "yes"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+
+            Assert.True(recorded.EncounteredError);
+            Assert.Empty(section.Symbols.OfType<JsonFileSymbol>());
+        }
+
+        [Fact]
+        public void OnlyIfNotExists_WithReadValue_ReportsError()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "ReadConflict"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", "readValue"),
+                new XAttribute("ElementPath", "$.a"),
+                new XAttribute("Property", "MY_PROP"),
+                new XAttribute("OnlyIfNotExists", "yes"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+
+            Assert.True(recorded.EncounteredError);
+            Assert.Empty(section.Symbols.OfType<JsonFileSymbol>());
+        }
+
+        [Fact]
+        public void JsonTransaction_InheritsDefaultsAndSupportsCompositeChildren()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var tx = new XElement(JsonNs + "JsonTransaction",
+                new XAttribute("Id", "TxAll"),
+                new XAttribute("File", "[#AppSettings]"),
+                new XAttribute("BaseSequence", "10"),
+                new XAttribute("SchemaFile", "[#SchemaJson]"),
+                new XAttribute("CreateBackup", "yes"),
+                new XAttribute("BackupSuffix", ".orig"),
+                new XAttribute("RestoreOnUninstall", "yes"),
+                new XAttribute("On", "both"),
+                new XAttribute("Sensitive", "yes"),
+                new XAttribute("OnlyIfNotExists", "yes"),
+                new XElement(JsonNs + "JsonFile",
+                    new XAttribute("Id", "ChildJsonFile"),
+                    new XAttribute("Action", "createJsonPointerValue"),
+                    new XAttribute("ElementPath", "/Feature/Enabled"),
+                    new XAttribute("Value", "true")),
+                new XElement(JsonNs + "JsonFile",
+                    new XAttribute("Id", "ChildOverride"),
+                    new XAttribute("Action", "setValue"),
+                    new XAttribute("ElementPath", "$.Feature.Mode"),
+                    new XAttribute("Value", "Strict"),
+                    new XAttribute("Sensitive", "no"),
+                    new XAttribute("OnlyIfNotExists", "no"),
+                    new XAttribute("OnlyIfExists", "yes"),
+                    new XAttribute("On", "install")),
+                new XElement(JsonNs + "AppSettings",
+                    new XAttribute("Id", "ChildAppSetting"),
+                    new XAttribute("Key", "App.Name"),
+                    new XAttribute("Value", "Contoso")),
+                new XElement(JsonNs + "ConnectionString",
+                    new XAttribute("Id", "ChildConn"),
+                    new XAttribute("Name", "DefaultConnection"),
+                    new XAttribute("Value", "Server=db;")),
+                new XElement(JsonNs + "LoggingLevel",
+                    new XAttribute("Id", "ChildLog"),
+                    new XAttribute("Category", "Microsoft"),
+                    new XAttribute("Level", "Warning")));
+
+            compiler.ParseElement(intermediate, section, component, tx, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbols = section.Symbols.OfType<JsonFileSymbol>().ToDictionary(s => s.Id.Id);
+            Assert.Equal(5, symbols.Count);
+
+            // Inherited JsonFile
+            var f1 = symbols["ChildJsonFile"];
+            Assert.Equal("[#AppSettings]", f1.File);
+            Assert.Equal("[#SchemaJson]", f1.SchemaFile);
+            Assert.Equal(".orig", f1.BackupSuffix);
+            Assert.Equal((int)JsonTiming.Both, f1.On);
+            Assert.Equal(10, f1.Sequence);
+            Assert.True((f1.Flags & (int)JsonFlags.ValidateSchema) != 0);
+            Assert.True((f1.Flags & (int)JsonFlags.CreateBackup) != 0);
+            Assert.True((f1.Flags & (int)JsonFlags.RestoreOnUninstall) != 0);
+            Assert.True((f1.Flags & (int)JsonFlags.Sensitive) != 0);
+            Assert.True((f1.Flags & (int)JsonFlags.OnlyIfNotExists) != 0);
+
+            // Overridden JsonFile
+            var f2 = symbols["ChildOverride"];
+            Assert.Equal(11, f2.Sequence);
+            Assert.Equal((int)JsonTiming.Install, f2.On);
+            Assert.True((f2.Flags & (int)JsonFlags.Sensitive) == 0);
+            Assert.True((f2.Flags & (int)JsonFlags.OnlyIfNotExists) == 0);
+            Assert.True((f2.Flags & (int)JsonFlags.OnlyIfExists) != 0);
+
+            // Composite children inherit File, SchemaFile, Backup, Timing, Sensitive, OnlyIfNotExists, and sequential Sequence
+            var app = symbols["ChildAppSetting"];
+            Assert.Equal("[#AppSettings]", app.File);
+            Assert.Equal("/App/Name", app.ElementPath);
+            Assert.Equal(12, app.Sequence);
+            Assert.Equal("[#SchemaJson]", app.SchemaFile);
+            Assert.Equal(".orig", app.BackupSuffix);
+            Assert.True((app.Flags & (int)JsonFlags.Sensitive) != 0);
+            Assert.True((app.Flags & (int)JsonFlags.OnlyIfNotExists) != 0);
+
+            var conn = symbols["ChildConn"];
+            Assert.Equal("$.ConnectionStrings.DefaultConnection", conn.ElementPath);
+            Assert.Equal(13, conn.Sequence);
+            Assert.True((conn.Flags & (int)JsonFlags.Sensitive) != 0);
+
+            var log = symbols["ChildLog"];
+            Assert.Equal("$.Logging.LogLevel.Microsoft", log.ElementPath);
+            Assert.Equal(14, log.Sequence);
+            Assert.True((log.Flags & (int)JsonFlags.CreateBackup) != 0);
+
+            Assert.Contains("WixSchedJsonFile", recorded.CustomActionRefs);
+            Assert.Contains("WixSchedJsonFileUninstall", recorded.CustomActionRefs);
+        }
+
+        [Fact]
+        public void JsonTransaction_ConflictingExistenceGuards_ReportsError()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var tx = new XElement(JsonNs + "JsonTransaction",
+                new XAttribute("Id", "TxConflict"),
+                new XAttribute("File", "[#AppSettings]"),
+                new XAttribute("OnlyIfExists", "yes"),
+                new XAttribute("OnlyIfNotExists", "yes"),
+                new XElement(JsonNs + "JsonFile",
+                    new XAttribute("Id", "Child1"),
+                    new XAttribute("ElementPath", "$.a"),
+                    new XAttribute("Value", "1")));
+
+            compiler.ParseElement(intermediate, section, component, tx, ComponentContext());
+
+            Assert.True(recorded.EncounteredError);
+        }
+
+        [Fact]
+        public void Sensitive_WarnsWhenReferencedPropertyIsNotHidden()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            // Declare PLAIN_SECRET without Hidden="yes", and HIDDEN_SECRET with Hidden="yes".
+            section.AddSymbol(new PropertySymbol(new SourceLineNumber("test.wxs", 1), new Identifier(AccessModifier.Section, "PLAIN_SECRET")) { Value = "x" });
+            section.AddSymbol(new PropertySymbol(new SourceLineNumber("test.wxs", 1), new Identifier(AccessModifier.Section, "HIDDEN_SECRET")) { Value = "y" });
+            section.AddSymbol(new WixPropertySymbol(new SourceLineNumber("test.wxs", 1), new Identifier(AccessModifier.Section, "HIDDEN_SECRET"))
+            {
+                PropertyRef = "HIDDEN_SECRET",
+                Hidden = true
+            });
+
+            var component = new XElement(WixNs + "Component");
+            var warnElem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "WarnSecret"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("ElementPath", "$.Secret"),
+                new XAttribute("Value", "[PLAIN_SECRET]"),
+                new XAttribute("Sensitive", "yes"));
+            var cleanElem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "CleanSecret"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("ElementPath", "$.HiddenSecret"),
+                new XAttribute("Value", "[HIDDEN_SECRET]-[#ConfigJson]"),
+                new XAttribute("Sensitive", "yes"));
+
+            compiler.ParseElement(intermediate, section, component, warnElem, ComponentContext());
+            compiler.ParseElement(intermediate, section, component, cleanElem, ComponentContext());
+            // Also verify out-of-order declaration (Property added after JsonFile is parsed).
+            section.AddSymbol(new PropertySymbol(new SourceLineNumber("test.wxs", 20), new Identifier(AccessModifier.Section, "LATE_SECRET")) { Value = "z" });
+            var lateElem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "LateSecret"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("ElementPath", "$.Late"),
+                new XAttribute("Value", "[LATE_SECRET]"),
+                new XAttribute("Sensitive", "yes"));
+            compiler.ParseElement(intermediate, section, component, lateElem, ComponentContext());
+
+            var messaging = DispatchProxy.Create<IMessaging, CompilerProxy>();
+            ((CompilerProxy)(object)messaging).Recorded = recorded;
+            JsonWindowsInstallerBackendBinderExtension.ValidateSensitiveSymbols(section, messaging);
+
+            Assert.False(recorded.EncounteredError);
+            var warnings = recorded.Warnings.Where(w => w.Id == (int)Hegsie.Wix.JsonExtension.WarningMessages.Ids.SensitivePropertyShouldBeHidden).ToList();
+            Assert.Equal(2, warnings.Count);
+            Assert.Contains(warnings, w => w.ToString().Contains("PLAIN_SECRET"));
+            Assert.Contains(warnings, w => w.ToString().Contains("LATE_SECRET"));
+        }
+
+        [Fact]
+        public void FormattedNo_SkipsPropertyReferenceValidationWarnings()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            section.AddSymbol(new PropertySymbol(new SourceLineNumber("test.wxs", 1), new Identifier(AccessModifier.Section, "PLAIN_SECRET")) { Value = "x" });
+
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "RawArray"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", "setValue"),
+                new XAttribute("ElementPath", "$.items"),
+                new XAttribute("Value", "[\"alpha\",\"beta\"]"),
+                new XAttribute("ValueType", "json"),
+                new XAttribute("Formatted", "no"),
+                new XAttribute("Sensitive", "yes"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            Assert.Empty(recorded.Warnings);
+        }
+
+        [Fact]
+        public void FormattedNo_WarnsOnPropertyLikeToken()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var elem = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "RawPropToken"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", "setValue"),
+                new XAttribute("ElementPath", "$.host"),
+                new XAttribute("Value", "[DB_HOST]"),
+                new XAttribute("Formatted", "no"));
+
+            compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var warning = Assert.Single(recorded.Warnings, w => w.Id == (int)Hegsie.Wix.JsonExtension.WarningMessages.Ids.UnformattedPropertyReference);
+            Assert.Contains("DB_HOST", warning.ToString());
+        }
+
+        [Fact]
+        public void JsonTransaction_ChildCreateBackupNo_OverridesParentBackupSettings()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var tx = new XElement(JsonNs + "JsonTransaction",
+                new XAttribute("Id", "TxBackup"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("CreateBackup", "yes"),
+                new XAttribute("BackupSuffix", ".custombak"),
+                new XAttribute("RestoreOnUninstall", "yes"),
+                new XElement(JsonNs + "JsonFile",
+                    new XAttribute("Id", "OptOutBackup"),
+                    new XAttribute("ElementPath", "$.a"),
+                    new XAttribute("Value", "1"),
+                    new XAttribute("CreateBackup", "no")));
+
+            compiler.ParseElement(intermediate, section, component, tx, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var sym = Assert.Single(section.Symbols.OfType<JsonFileSymbol>());
+            Assert.Equal(0, sym.Flags & (int)JsonFlags.CreateBackup);
+            Assert.Equal(0, sym.Flags & (int)JsonFlags.RestoreOnUninstall);
+            Assert.Null(sym.BackupSuffix);
+        }
+
+        [Fact]
+        public void JsonTransaction_CompositeBackupSuffixWithoutCreateBackup_IsError()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var tx = new XElement(JsonNs + "JsonTransaction",
+                new XAttribute("Id", "TxBadCompositeBackup"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("BackupSuffix", ".bak"),
+                new XAttribute("RestoreOnUninstall", "yes"),
+                new XElement(JsonNs + "AppSettings",
+                    new XAttribute("Id", "App1"),
+                    new XAttribute("Key", "Env"),
+                    new XAttribute("Value", "Prod")));
+
+            compiler.ParseElement(intermediate, section, component, tx, ComponentContext());
+
+            Assert.True(recorded.EncounteredError);
+            Assert.True(recorded.Errors.Count() >= 2);
+        }
+
+        [Fact]
+        public void OnlyIfExists_And_AppSettingsCreateIfMissing_AcceptTrueFalse()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+
+            var f1 = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "F1"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("ElementPath", "$.a"),
+                new XAttribute("Value", "1"),
+                new XAttribute("OnlyIfExists", "true"));
+            var f2 = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "F2"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("ElementPath", "$.b"),
+                new XAttribute("Value", "2"),
+                new XAttribute("OnlyIfExists", "false"));
+            var a1 = new XElement(JsonNs + "AppSettings",
+                new XAttribute("Id", "A1"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Key", "K1"),
+                new XAttribute("Value", "V1"),
+                new XAttribute("CreateIfMissing", "false"));
+            var a2 = new XElement(JsonNs + "AppSettings",
+                new XAttribute("Id", "A2"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Key", "K2"),
+                new XAttribute("Value", "V2"),
+                new XAttribute("CreateIfMissing", "true"));
+
+            compiler.ParseElement(intermediate, section, component, f1, ComponentContext());
+            compiler.ParseElement(intermediate, section, component, f2, ComponentContext());
+            compiler.ParseElement(intermediate, section, component, a1, ComponentContext());
+            compiler.ParseElement(intermediate, section, component, a2, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbols = section.Symbols.OfType<JsonFileSymbol>().ToDictionary(s => s.Id.Id);
+            Assert.NotEqual(0, symbols["F1"].Flags & (int)JsonFlags.OnlyIfExists);
+            Assert.Equal(0, symbols["F2"].Flags & (int)JsonFlags.OnlyIfExists);
+            Assert.NotEqual(0, symbols["A1"].Flags & (int)JsonFlags.OnlyIfExists);
+            Assert.NotEqual(0, symbols["A2"].Flags & (int)JsonFlags.CreateJsonPointerValue);
+        }
+
+        [Fact]
+        public void JsonTransaction_InheritsOnlyIfExists_AndDefaultBackupSuffix()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+            var tx = new XElement(JsonNs + "JsonTransaction",
+                new XAttribute("Id", "TxDefaults"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("OnlyIfExists", "yes"),
+                new XAttribute("CreateBackup", "yes"),
+                new XElement(JsonNs + "JsonFile",
+                    new XAttribute("Id", "Child1"),
+                    new XAttribute("ElementPath", "$.a"),
+                    new XAttribute("Value", "1")),
+                new XElement(JsonNs + "ConnectionString",
+                    new XAttribute("Id", "Conn1"),
+                    new XAttribute("Name", "Default"),
+                    new XAttribute("Value", "Server=.;")));
+
+            compiler.ParseElement(intermediate, section, component, tx, ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbols = section.Symbols.OfType<JsonFileSymbol>().ToDictionary(s => s.Id.Id);
+            Assert.NotEqual(0, symbols["Child1"].Flags & (int)JsonFlags.OnlyIfExists);
+            Assert.Equal(".wixbak", symbols["Child1"].BackupSuffix);
+            Assert.NotEqual(0, symbols["Conn1"].Flags & (int)JsonFlags.OnlyIfExists);
+            Assert.Equal(".wixbak", symbols["Conn1"].BackupSuffix);
+        }
+
+        [Fact]
+        public void JsonTransaction_InvalidOn_AndUnexpectedChild_AreErrors()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+
+            var txBadOn = new XElement(JsonNs + "JsonTransaction",
+                new XAttribute("Id", "TxBadOn"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("On", "never"),
+                new XElement(JsonNs + "JsonFile",
+                    new XAttribute("Id", "C1"),
+                    new XAttribute("ElementPath", "$.a"),
+                    new XAttribute("Value", "1")));
+            compiler.ParseElement(intermediate, section, component, txBadOn, ComponentContext());
+            Assert.True(recorded.EncounteredError);
+
+            var (compiler2, intermediate2, section2, recorded2) = CreateHarness();
+            var txBadChild = new XElement(JsonNs + "JsonTransaction",
+                new XAttribute("Id", "TxBadChild"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XElement(JsonNs + "UnknownChild"));
+            compiler2.ParseElement(intermediate2, section2, component, txBadChild, ComponentContext());
+            Assert.True(recorded2.EncounteredError);
+
+            var (compiler3, intermediate3, section3, recorded3) = CreateHarness();
+            var badAction = new XElement(JsonNs + "JsonFile",
+                new XAttribute("Id", "BadAct"),
+                new XAttribute("File", "[#ConfigJson]"),
+                new XAttribute("Action", "bogusAction"),
+                new XAttribute("ElementPath", "$.a"),
+                new XAttribute("Value", "1"));
+            compiler3.ParseElement(intermediate3, section3, component, badAction, ComponentContext());
+            Assert.True(recorded3.EncounteredError);
+        }
+    }
+}

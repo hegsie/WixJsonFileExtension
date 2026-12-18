@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <iterator>
+#include <thread>
 
 struct TestResult
 {
@@ -777,6 +778,158 @@ static void Test_Sensitive_MasksErrorAndValidationPaths()
     RemoveFile(schemaPath);
 }
 
+static void Test_OnlyIfNotExists_SkipsExistingPath()
+{
+    auto path = WriteTempJson(R"({"a": "user-custom", "nested": {"k": 42}})");
+
+    // JSON Pointer createJsonPointerValue with FLAG_ONLYIFNOTEXISTS skips when key exists
+    int flags = FlagFor(FLAG_CREATEVALUE) | FlagFor(FLAG_ONLYIFNOTEXISTS);
+    JSON_OPERATION_TRACE trace;
+    CHECK_HR(UpdateJsonFile(path.c_str(), L"/a", L"installer-default", flags, -1, L"", 0, &trace));
+    CHECK(trace.outcome == "skipped");
+    CHECK(ReadJson(path)["a"].as<std::string>() == "user-custom");
+
+    // JSONPath setValue with FLAG_ONLYIFNOTEXISTS skips when key exists
+    int flags2 = FlagFor(FLAG_SETVALUE) | FlagFor(FLAG_ONLYIFNOTEXISTS);
+    JSON_OPERATION_TRACE trace2;
+    CHECK_HR(UpdateJsonFile(path.c_str(), L"$.nested.k", L"99", flags2, -1, L"", 0, &trace2));
+    CHECK(trace2.outcome == "skipped");
+    CHECK(ReadJson(path)["nested"]["k"].as<int>() == 42);
+
+    RemoveFile(path);
+}
+
+static void Test_OnlyIfNotExists_AppliesWhenMissing()
+{
+    auto path = WriteTempJson(R"({"a": "existing"})");
+    int flags = FlagFor(FLAG_CREATEVALUE) | FlagFor(FLAG_ONLYIFNOTEXISTS);
+    JSON_OPERATION_TRACE trace;
+    CHECK_HR(UpdateJsonFile(path.c_str(), L"/nested/defaultKey", L"default-val", flags, -1, L"", 0, &trace));
+    CHECK(trace.outcome == "applied");
+    auto doc = ReadJson(path);
+    CHECK(doc["a"].as<std::string>() == "existing");
+    CHECK(doc["nested"]["defaultKey"].as<std::string>() == "default-val");
+    RemoveFile(path);
+}
+
+static void Test_Encoding_PreservesUtf8Bom()
+{
+    std::string bom("\xEF\xBB\xBF", 3);
+    auto path = WriteTempJson(bom + "{\n  \"name\": \"old\"\n}\n");
+    JSON_FILE_FORMAT fmt = DetectJsonFileFormat(path.c_str());
+    CHECK(fmt.encoding == jeUtf8Bom);
+
+    CHECK_HR(UpdateJsonFile(path.c_str(), L"$.name", L"new", FlagFor(FLAG_SETVALUE), -1, L""));
+
+    std::string raw = ReadText(path);
+    CHECK(raw.size() >= 3 && (unsigned char)raw[0] == 0xEF && (unsigned char)raw[1] == 0xBB && (unsigned char)raw[2] == 0xBF);
+    json doc = json::parse(raw.substr(3));
+    CHECK(doc["name"].as<std::string>() == "new");
+    RemoveFile(path);
+}
+
+static void Test_Encoding_PreservesUtf16LeBom()
+{
+    std::string utf8 = "{\r\n  \"greeting\": \"old\"\r\n}\r\n";
+    std::string utf16le = EncodeJsonBytes(utf8, jeUtf16Le);
+    auto path = WriteTempJson(utf16le);
+
+    JSON_FILE_FORMAT fmt = DetectJsonFileFormat(path.c_str());
+    CHECK(fmt.encoding == jeUtf16Le);
+    CHECK(fmt.crlf);
+
+    CHECK_HR(UpdateJsonFile(path.c_str(), L"$.greeting", L"hello", FlagFor(FLAG_SETVALUE), -1, L""));
+
+    std::string raw = ReadText(path);
+    CHECK(raw.size() >= 2 && (unsigned char)raw[0] == 0xFF && (unsigned char)raw[1] == 0xFE);
+
+    std::string decoded;
+    eJsonEncoding detected = jeUtf8;
+    CHECK_HR(ReadJsonTextUtf8(path.c_str(), decoded, &detected));
+    CHECK(detected == jeUtf16Le);
+    json doc = json::parse(decoded);
+    CHECK(doc["greeting"].as<std::string>() == "hello");
+    RemoveFile(path);
+}
+
+static void Test_Encoding_PreservesUtf16BeBom()
+{
+    std::string utf8 = "{\n  \"greeting\": \"old\"\n}\n";
+    std::string utf16be = EncodeJsonBytes(utf8, jeUtf16Be);
+    auto path = WriteTempJson(utf16be);
+
+    JSON_FILE_FORMAT fmt = DetectJsonFileFormat(path.c_str());
+    CHECK(fmt.encoding == jeUtf16Be);
+
+    CHECK_HR(UpdateJsonFile(path.c_str(), L"$.greeting", L"world", FlagFor(FLAG_SETVALUE), -1, L""));
+
+    std::string raw = ReadText(path);
+    CHECK(raw.size() >= 2 && (unsigned char)raw[0] == 0xFE && (unsigned char)raw[1] == 0xFF);
+
+    std::string decoded;
+    eJsonEncoding detected = jeUtf8;
+    CHECK_HR(ReadJsonTextUtf8(path.c_str(), decoded, &detected));
+    CHECK(detected == jeUtf16Be);
+    json doc = json::parse(decoded);
+    CHECK(doc["greeting"].as<std::string>() == "world");
+    RemoveFile(path);
+}
+
+static void Test_LongPath_NormalizeAndModify()
+{
+    // Short paths stay unchanged
+    CHECK(NormalizeWindowsPath(L"C:\\short\\file.json") == L"C:\\short\\file.json");
+    // Already-prefixed paths stay unchanged
+    std::wstring alreadyPrefixed = L"\\\\?\\C:\\" + std::wstring(260, L'a') + L"\\config.json";
+    CHECK(NormalizeWindowsPath(alreadyPrefixed.c_str()) == alreadyPrefixed);
+    // Long drive path gets \\?\ prefix
+    std::wstring longDrive = L"C:\\" + std::wstring(260, L'a') + L"\\config.json";
+    CHECK(NormalizeWindowsPath(longDrive.c_str()) == L"\\\\?\\" + longDrive);
+    // Long UNC path gets \\?\UNC\ prefix
+    std::wstring longUnc = L"\\\\server\\share\\" + std::wstring(260, L'b') + L"\\config.json";
+    CHECK(NormalizeWindowsPath(longUnc.c_str()) == L"\\\\?\\UNC\\server\\share\\" + std::wstring(260, L'b') + L"\\config.json");
+
+    // End-to-end file read/write on an actual >260 char directory path
+    wchar_t tempDir[MAX_PATH] = {};
+    ::GetTempPathW(MAX_PATH, tempDir);
+    std::wstring baseDir = std::wstring(tempDir) + L"jsonca_lp_" + std::to_wstring(::GetCurrentProcessId());
+    std::wstring deepDir = baseDir;
+    for (int i = 0; i < 6; ++i)
+    {
+        deepDir += L"\\segment_0123456789_0123456789_0123456789_" + std::to_wstring(i);
+    }
+    std::wstring longFile = deepDir + L"\\appsettings.json";
+    CHECK(longFile.size() > MAX_PATH);
+
+    std::wstring normDir = NormalizeWindowsPath(deepDir.c_str());
+    std::wstring normFile = NormalizeWindowsPath(longFile.c_str());
+    std::error_code ec;
+    fs::create_directories(fs::path(normDir), ec);
+    CHECK(!ec);
+
+    {
+        std::ofstream os(fs::path(normFile), std::ios::binary | std::ios::trunc);
+        os << "{\"status\":\"before\"}";
+    }
+
+    CHECK_HR(UpdateJsonFile(longFile.c_str(), L"$.status", L"after", FlagFor(FLAG_SETVALUE), -1, L""));
+
+    json doc;
+    CHECK_HR(ReadJsonDocument(longFile.c_str(), doc));
+    CHECK(doc["status"].as<std::string>() == "after");
+
+    fs::remove_all(fs::path(NormalizeWindowsPath(baseDir.c_str())), ec);
+}
+
+static void Test_TransientFileLockError_Classification()
+{
+    CHECK(IsTransientFileLockError(ERROR_SHARING_VIOLATION));
+    CHECK(IsTransientFileLockError(ERROR_LOCK_VIOLATION));
+    CHECK(IsTransientFileLockError(ERROR_ACCESS_DENIED));
+    CHECK(!IsTransientFileLockError(ERROR_FILE_NOT_FOUND));
+    CHECK(!IsTransientFileLockError(ERROR_SUCCESS));
+}
+
 static void RunTest(const char* name, void (*fn)())
 {
     g_results.push_back(TestResult{ name });
@@ -800,6 +953,31 @@ static std::string XmlEscape(const std::string& s)
         }
     }
     return out;
+}
+
+static void Test_WriteJsonOutput_RetriesTransientFileLock()
+{
+    auto path = WriteTempJson("{\"a\":1}\n");
+
+    HANDLE hLock = ::CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(hLock != INVALID_HANDLE_VALUE);
+    if (hLock != INVALID_HANDLE_VALUE)
+    {
+        std::thread releaser([hLock]() {
+            ::Sleep(90);
+            ::CloseHandle(hLock);
+        });
+
+        HRESULT hr = UpdateJsonFile(path.c_str(), L"$.a", L"2", FlagFor(FLAG_SETVALUE), -1, L"");
+        releaser.join();
+        CHECK_HR(hr);
+
+        auto j = ReadJson(path);
+        CHECK(j["a"].as<int>() == 2);
+    }
+
+    RemoveFile(path);
 }
 
 static void WriteJUnit(const std::string& path)
@@ -881,6 +1059,14 @@ int main(int argc, char** argv)
     RunTest("Sensitive_DryRunMasksTraceAndLeavesFileUntouched", Test_Sensitive_DryRunMasksTraceAndLeavesFileUntouched);
     RunTest("Sensitive_WorksAcrossActions", Test_Sensitive_WorksAcrossActions);
     RunTest("Sensitive_MasksErrorAndValidationPaths", Test_Sensitive_MasksErrorAndValidationPaths);
+    RunTest("OnlyIfNotExists_SkipsExistingPath", Test_OnlyIfNotExists_SkipsExistingPath);
+    RunTest("OnlyIfNotExists_AppliesWhenMissing", Test_OnlyIfNotExists_AppliesWhenMissing);
+    RunTest("Encoding_PreservesUtf8Bom", Test_Encoding_PreservesUtf8Bom);
+    RunTest("Encoding_PreservesUtf16LeBom", Test_Encoding_PreservesUtf16LeBom);
+    RunTest("Encoding_PreservesUtf16BeBom", Test_Encoding_PreservesUtf16BeBom);
+    RunTest("LongPath_NormalizeAndModify", Test_LongPath_NormalizeAndModify);
+    RunTest("TransientFileLockError_Classification", Test_TransientFileLockError_Classification);
+    RunTest("WriteJsonOutput_RetriesTransientFileLock", Test_WriteJsonOutput_RetriesTransientFileLock);
 
     std::string out = (argc > 1) ? argv[1] : "cpp-tests.xml";
     WriteJUnit(out);

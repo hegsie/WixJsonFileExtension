@@ -56,15 +56,23 @@ extern "C" UINT WINAPI ReadValueJsonFile(
             else if (flags.test(FLAG_READVALUE))
             {
                 WcaLog(LOGMSG_STANDARD, "Updating property %ls from file %ls with path %ls", 
-                    pxfc->pwzProperty, pxfc->wzFile, pxfc->pwzElementPath);
+                    pxfc->pwzProperty, pxfc->pwzFile, pxfc->pwzElementPath);
 
-                if (fs::exists(fs::path(pxfc->wzFile)))
+                std::wstring normFile = NormalizeWindowsPath(pxfc->pwzFile);
+                if (fs::exists(fs::path(normFile)))
                 {
                     try
                     {
-                        std::ifstream is{ fs::path(pxfc->wzFile) };
-                        auto fileJson = json::parse(is);
-                        is.close();
+                        json fileJson;
+                        HRESULT hrRead = ReadJsonDocument(pxfc->pwzFile, fileJson);
+                        if (FAILED(hrRead))
+                        {
+                            WcaLog(LOGMSG_STANDARD, "Failed to read file %ls (hr=0x%08X), setting default",
+                                pxfc->pwzFile, static_cast<unsigned int>(hrRead));
+                            WcaSetProperty(pxfc->pwzProperty, pxfc->pwzDefaultValue);
+                            ++cFiles;
+                            continue;
+                        }
 
                         WcaLog(LOGMSG_STANDARD, "Parsed File");
 
@@ -122,7 +130,7 @@ extern "C" UINT WINAPI ReadValueJsonFile(
                     // A missing file means the value cannot be located, so the property gets
                     // the default - consistent with parse failures and missing paths.
                     WcaLog(LOGMSG_STANDARD, "File %ls not found, setting property %ls to default value",
-                        pxfc->wzFile, pxfc->pwzProperty);
+                        pxfc->pwzFile, pxfc->pwzProperty);
                     WcaSetProperty(pxfc->pwzProperty, pxfc->pwzDefaultValue);
                 }
 

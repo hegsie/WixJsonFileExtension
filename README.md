@@ -337,7 +337,7 @@ Simplified syntax for .NET logging configuration:
 
 ### Grouping with JsonTransaction
 
-For complex JSON manipulations that involve multiple related edits, you can now use the `JsonTransaction` element to group operations together for cleaner authoring.
+For complex JSON manipulations that involve multiple related edits, you can use the `JsonTransaction` element to group `JsonFile`, `AppSettings`, `ConnectionString`, and `LoggingLevel` children together and share inheritable defaults (`File`, `SchemaFile`, `CreateBackup`, `BackupSuffix`, `RestoreOnUninstall`, `On`, `Sensitive`, `OnlyIfExists`, `OnlyIfNotExists`). Any attribute specified directly on a child element overrides the transaction default.
 
 **Example:**
 
@@ -474,6 +474,7 @@ The `JsonFile` element supports the following actions:
 | `BackupSuffix` | No | Suffix of the backup file, default `.wixbak`. Requires `CreateBackup="yes"` |
 | `RestoreOnUninstall` | No | When `yes`, uninstalling the component copies the backup back over the file and removes the backup, before any `On="uninstall"` modifications of that file. Requires `CreateBackup="yes"`. Default is `no` |
 | `OnlyIfExists` | No | When set to `yes`, the action is only performed if the ElementPath already exists in the JSON file. If the path (or the file itself) does not exist, the operation is skipped and the install continues. This is useful for conditional updates that should only modify existing values without creating new ones. Applies to all write actions. Default is `no` |
+| `OnlyIfNotExists` | No | When set to `yes`, the action is only performed if the ElementPath does not already exist in the JSON file. If the path already exists, the operation is skipped and the install continues. Useful for seeding default values during upgrades or repairs without overwriting user-customized settings. Mutually exclusive with `OnlyIfExists="yes"` and not supported on `Action="readValue"`. Default is `no` |
 | `Sensitive` | No | When set to `yes`, masks the value and before/after snapshots as `******` in MSI logs (including verbose and dry-run logs) and the JSON transform log while still writing the original, unmasked value to the JSON file. Applies to write actions (not `readValue`). When the value comes from a Windows Installer property (or when reading a secret with `readValue`), also mark the property hidden, e.g. `<Property Id="MsiHiddenProperties" Value="API_KEY" />`. Also supported on `AppSettings` and `ConnectionString`. Default is `no` |
 
 ### Value Typing
