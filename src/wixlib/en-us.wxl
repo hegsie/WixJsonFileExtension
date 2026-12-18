@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl">
+<WixLocalization Culture="en-us" xmlns="http://wixtoolset.org/schemas/v4/wxl">
   <String Id="msierrJsonFileFailedRead" Overridable="yes" Value="Failed to read the WixJsonFile table. Check the installation log for details." />
   <String Id="msierrJsonFileNotFound" Overridable="yes" Value="The target JSON file '[2]' could not be found. Check the installation log for details." />
   <String Id="msierrJsonFileInvalidJson" Overridable="yes" Value="The file '[2]' does not contain valid JSON. Check the installation log for details." />

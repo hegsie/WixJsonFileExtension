@@ -9,6 +9,10 @@ namespace Hegsie.Wix.JsonExtension
 	/// </summary>
 	public sealed class JsonExtensionData : BaseExtensionData
 	{
+#pragma warning disable CS0672 // BaseExtensionData.DefaultCulture is obsolete in WiX 5+ but still required for WiX 4/5 neutral-culture fallback
+		public override string DefaultCulture => "en-us";
+#pragma warning restore CS0672
+
 		public override bool TryGetSymbolDefinitionByName(string name, out IntermediateSymbolDefinition symbolDefinition)
 		{
 			symbolDefinition = JsonFileDefinitions.ByName(name);
