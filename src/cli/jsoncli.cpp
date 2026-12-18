@@ -361,7 +361,25 @@ static int RunWxsPreview(const std::wstring& wxsPath, const std::wstring& fileOv
             if (localName == L"AppSettings")
             {
                 std::wstring key = ResolveMsiFormatting(getAttr(L"Key"), props);
-                op.elementPath = L"$.AppSettings['" + key + L"']";
+                std::wstring cimAttr = getAttr(L"CreateIfMissing");
+                bool createIfMissing = cimAttr.empty() || IsYes(cimAttr);
+                if (createIfMissing)
+                {
+                    op.action = L"createJsonPointerValue";
+                    op.flags = 1 << FLAG_CREATEVALUE;
+                    std::wstring ptrKey = key;
+                    for (auto& ch : ptrKey)
+                    {
+                        if (ch == L'.') ch = L'/';
+                    }
+                    op.elementPath = L"/" + ptrKey;
+                }
+                else
+                {
+                    op.action = L"setValue";
+                    op.flags = (1 << FLAG_SETVALUE) | (1 << FLAG_ONLYIFEXISTS);
+                    op.elementPath = L"$." + key;
+                }
             }
             else if (localName == L"ConnectionString")
             {
@@ -382,7 +400,7 @@ static int RunWxsPreview(const std::wstring& wxsPath, const std::wstring& fileOv
             if (IsYes(getAttr(L"OnlyIfNotExists"))) op.flags |= 1 << FLAG_ONLYIFNOTEXISTS;
             if (IsYes(getAttr(L"AllowComments"))) op.flags |= 1 << FLAG_ALLOWCOMMENTS;
             if (IsYes(getAttr(L"CreateFile"))) op.flags |= 1 << FLAG_CREATEFILE;
-            if (IsYes(getAttr(L"CreateIfMissing"))) op.flags |= 1 << FLAG_CREATEIFMISSING;
+            if (op.action == L"setValue" && IsYes(getAttr(L"CreateIfMissing"))) op.flags |= 1 << FLAG_CREATEIFMISSING;
             if (IsYes(getAttr(L"Sensitive"))) op.flags |= 1 << FLAG_SENSITIVE;
             operations.push_back(std::move(op));
             continue;

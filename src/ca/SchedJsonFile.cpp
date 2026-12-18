@@ -1,7 +1,16 @@
 #include "stdafx.h"
 #include "JsonFile.h"
+#include <algorithm>
+#include <cwctype>
 #include <map>
 #include <set>
+
+static std::wstring NormalizeSchedulerPathKey(LPCWSTR wzPath)
+{
+    std::wstring key = NormalizeWindowsPath(wzPath ? wzPath : L"");
+    std::transform(key.begin(), key.end(), key.begin(), [](wchar_t ch) { return static_cast<wchar_t>(::towlower(ch)); });
+    return key;
+}
 
 static bool EvaluateJsonRowCondition(
     __in MSIHANDLE hInstall,
@@ -199,7 +208,7 @@ static UINT SchedJsonFileCore(
         std::bitset<32> flags(pxfc->iJsonFlags);
         if (flags.test(FLAG_SENSITIVE))
         {
-            sensitiveFiles.insert(pxfc->pwzFile);
+            sensitiveFiles.insert(NormalizeSchedulerPathKey(pxfc->pwzFile));
         }
     }
 
@@ -208,7 +217,7 @@ static UINT SchedJsonFileCore(
         std::bitset<32> flags(pxfc->iJsonFlags);
         if (activeRows.count(pxfc) && !flags.test(FLAG_READVALUE) &&
             JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase) &&
-            sensitiveFiles.count(pxfc->pwzFile))
+            sensitiveFiles.count(NormalizeSchedulerPathKey(pxfc->pwzFile)))
         {
             iOptions |= JSON_OPTION_HAS_SENSITIVE;
             break;
@@ -223,7 +232,7 @@ static UINT SchedJsonFileCore(
         if (activeRows.count(pxfc) && flags.test(FLAG_CREATEFILE) && !flags.test(FLAG_READVALUE) &&
             JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
         {
-            createFiles.insert(pxfc->pwzFile);
+            createFiles.insert(NormalizeSchedulerPathKey(pxfc->pwzFile));
         }
     }
 
@@ -237,7 +246,7 @@ static UINT SchedJsonFileCore(
             // safely returns S_FALSE when no backup was created.
             if (flags.test(FLAG_RESTOREBACKUP) &&
                 JsonRowRunsInPhase(TIMING_UNINSTALL, pxfc->isInstalled, pxfc->isAction, jpUninstall) &&
-                sensitiveFiles.count(pxfc->pwzFile))
+                sensitiveFiles.count(NormalizeSchedulerPathKey(pxfc->pwzFile)))
             {
                 iOptions |= JSON_OPTION_HAS_SENSITIVE;
                 break;
@@ -267,7 +276,8 @@ static UINT SchedJsonFileCore(
             {
                 continue;
             }
-            if (!restoreFiles.insert(pxfc->pwzFile).second)
+            std::wstring fileKey = NormalizeSchedulerPathKey(pxfc->pwzFile);
+            if (!restoreFiles.insert(fileKey).second)
             {
                 continue;
             }
@@ -276,7 +286,7 @@ static UINT SchedJsonFileCore(
 
             if (!(iOptions & JSON_OPTION_DRYRUN))
             {
-                if (capturedFiles.insert(pxfc->pwzFile).second)
+                if (capturedFiles.insert(fileKey).second)
                 {
                     hr = ScheduleFileRollback(pxfc->pwzFile, &pwzRollbackCustomActionData, true);
                     ExitOnFailure(hr, "failed to schedule rollback for file: %ls", pxfc->pwzFile);
@@ -287,7 +297,7 @@ static UINT SchedJsonFileCore(
                 // RestoreJsonFileBackup consumes (deletes) the backup file; capture it too so a
                 // failed uninstall restores the backup file for a future uninstall.
                 std::wstring backupPath = JsonBackupPath(pxfc->pwzFile, pxfc->pwzBackupSuffix);
-                if (capturedFiles.insert(backupPath).second)
+                if (capturedFiles.insert(NormalizeSchedulerPathKey(backupPath.c_str())).second)
                 {
                     hr = ScheduleFileRollback(backupPath.c_str(), &pwzRollbackCustomActionData, false);
                     ExitOnFailure(hr, "failed to schedule rollback for backup file: %ls", backupPath.c_str());
@@ -296,7 +306,7 @@ static UINT SchedJsonFileCore(
                 }
             }
 
-            int iRestoreFlags = (1 << FLAG_RESTOREBACKUP) | (sensitiveFiles.count(pxfc->pwzFile) ? (1 << FLAG_SENSITIVE) : 0);
+            int iRestoreFlags = (1 << FLAG_RESTOREBACKUP) | (sensitiveFiles.count(fileKey) ? (1 << FLAG_SENSITIVE) : 0);
             hr = WcaWriteIntegerToCaData(iRestoreFlags, &pwzCustomActionData);
             ExitOnFailure(hr, "failed to write restore flags to custom action data")
             hr = WcaWriteStringToCaData(pxfc->pwzFile, &pwzCustomActionData);
@@ -329,7 +339,7 @@ static UINT SchedJsonFileCore(
         if (activeRows.count(pxfc) && flags.test(FLAG_CREATEBACKUP) && !flags.test(FLAG_READVALUE) &&
             JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
         {
-            backupFiles.emplace(pxfc->pwzFile, pxfc->pwzBackupSuffix ? pxfc->pwzBackupSuffix : L"");
+            backupFiles.emplace(NormalizeSchedulerPathKey(pxfc->pwzFile), pxfc->pwzBackupSuffix ? pxfc->pwzBackupSuffix : L"");
         }
     }
 
@@ -343,13 +353,14 @@ static UINT SchedJsonFileCore(
             std::bitset<32> flags(pxfc->iJsonFlags);
             int iRecordFlags = pxfc->iJsonFlags;
             LPCWSTR wzBackupSuffix = pxfc->pwzBackupSuffix ? pxfc->pwzBackupSuffix : L"";
-            auto backup = backupFiles.find(pxfc->pwzFile);
+            std::wstring fileKey = NormalizeSchedulerPathKey(pxfc->pwzFile);
+            auto backup = backupFiles.find(fileKey);
             if (backup != backupFiles.end())
             {
                 iRecordFlags |= 1 << FLAG_CREATEBACKUP;
                 wzBackupSuffix = backup->second.c_str();
             }
-            if (sensitiveFiles.count(pxfc->pwzFile))
+            if (sensitiveFiles.count(fileKey))
             {
                 iRecordFlags |= 1 << FLAG_FILESENSITIVE;
             }
@@ -379,9 +390,9 @@ static UINT SchedJsonFileCore(
 
             // Schedule rollback for this file if we haven't already. A dry run writes nothing, so
             // there is nothing to roll back (and capturing every file would be wasted work).
-            if (!(iOptions & JSON_OPTION_DRYRUN) && capturedFiles.insert(pxfc->pwzFile).second)
+            if (!(iOptions & JSON_OPTION_DRYRUN) && capturedFiles.insert(fileKey).second)
             {
-                bool fDeleteIfMissing = createFiles.count(pxfc->pwzFile) > 0;
+                bool fDeleteIfMissing = createFiles.count(fileKey) > 0;
                 hr = ScheduleFileRollback(pxfc->pwzFile, &pwzRollbackCustomActionData, fDeleteIfMissing);
                 ExitOnFailure(hr, "failed to schedule rollback for file: %ls", pxfc->pwzFile);
 
@@ -392,7 +403,7 @@ static UINT SchedJsonFileCore(
                 if (backup != backupFiles.end())
                 {
                     std::wstring backupPath = JsonBackupPath(pxfc->pwzFile, wzBackupSuffix);
-                    if (capturedFiles.insert(backupPath).second)
+                    if (capturedFiles.insert(NormalizeSchedulerPathKey(backupPath.c_str())).second)
                     {
                         hr = ScheduleFileRollback(backupPath.c_str(), &pwzRollbackCustomActionData, true);
                         ExitOnFailure(hr, "failed to schedule rollback for backup file: %ls", backupPath.c_str());

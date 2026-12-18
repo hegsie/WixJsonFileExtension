@@ -880,14 +880,14 @@ namespace WixJsonFileExtension.Tests
             Assert.Equal("Custom_Read", readSym.Id.Id);
             Assert.True((readSym.Flags & (int)JsonFlags.ReadValue) != 0);
             Assert.True((readSym.Flags & (int)JsonFlags.OnlyIfExists) != 0);
-            Assert.Equal("WIXJSON_PRESERVE_CUSTOM", readSym.Property);
+            Assert.StartsWith("WIXJSON_PRESERVE_CUSTOM_", readSym.Property);
             Assert.Equal(15, readSym.Sequence);
 
             var restoreSym = symbols[1];
             Assert.Equal("Custom_Restore", restoreSym.Id.Id);
             Assert.True((restoreSym.Flags & (int)JsonFlags.MergeJson) != 0);
-            Assert.Equal("[WIXJSON_PRESERVE_CUSTOM]", restoreSym.Value);
-            Assert.Equal("WIXJSON_PRESERVE_CUSTOM", restoreSym.Condition);
+            Assert.Equal($"[{readSym.Property}]", restoreSym.Value);
+            Assert.Equal(readSym.Property, restoreSym.Condition);
             Assert.Equal(15, restoreSym.Sequence);
         }
 
@@ -1042,13 +1042,86 @@ namespace WixJsonFileExtension.Tests
             compiler.ParseElement(intermediate, section, component, elem, ComponentContext());
 
             var hiddenProp = Assert.Single(section.Symbols.OfType<WixPropertySymbol>());
-            Assert.Equal("WIXJSON_PRESERVE_SECRETS", hiddenProp.PropertyRef);
+            Assert.StartsWith("WIXJSON_PRESERVE_SECRETS_", hiddenProp.PropertyRef);
             Assert.True(hiddenProp.Hidden);
 
             var messaging = DispatchProxy.Create<IMessaging, CompilerProxy>();
             ((CompilerProxy)(object)messaging).Recorded = recorded;
             JsonWindowsInstallerBackendBinderExtension.ValidateSensitiveSymbols(section, messaging);
             Assert.DoesNotContain(recorded.Warnings, w => w.Id == (int)Hegsie.Wix.JsonExtension.WarningMessages.Ids.SensitivePropertyShouldBeHidden);
+
+            // Existing user-declared WixPropertySymbol for an uppercase auto-generated property must not be duplicated.
+            var (c2, i2, s2, r2) = CreateHarness();
+            s2.AddSymbol(new WixPropertySymbol(new SourceLineNumber("test.wxs", 1), new Identifier(AccessModifier.Section, "WIXJSON_PRESERVE_PREDECLARED"))
+            {
+                PropertyRef = "WIXJSON_PRESERVE_PREDECLARED",
+                Hidden = true
+            });
+            c2.ParseElement(i2, s2, component,
+                new XElement(JsonNs + "PreserveSettings",
+                    new XAttribute("Id", "PREDECLARED"),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("ElementPath", "$.Secrets"),
+                    new XAttribute("Sensitive", "yes")),
+                ComponentContext());
+            Assert.False(r2.EncounteredError);
+            Assert.Single(s2.Symbols.OfType<WixPropertySymbol>());
+        }
+
+        [Fact]
+        public void PreserveSettings_CaseDistinctIds_AndIncompatibleTransactionDefaults()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component");
+
+            compiler.ParseElement(intermediate, section, component,
+                new XElement(JsonNs + "PreserveSettings",
+                    new XAttribute("Id", "Config"),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("ElementPath", "$.a")),
+                ComponentContext());
+            compiler.ParseElement(intermediate, section, component,
+                new XElement(JsonNs + "PreserveSettings",
+                    new XAttribute("Id", "CONFIG"),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("ElementPath", "$.b")),
+                ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbols = section.Symbols.OfType<JsonFileSymbol>().ToList();
+            Assert.Equal(4, symbols.Count);
+            Assert.StartsWith("WIXJSON_PRESERVE_CONFIG_", symbols[0].Property);
+            Assert.Equal("WIXJSON_PRESERVE_CONFIG", symbols[2].Property);
+            Assert.NotEqual(symbols[0].Property, symbols[2].Property);
+
+            // Inherited OnlyIfNotExists="yes" must be rejected on PreserveSettings.
+            var (c2, i2, s2, r2) = CreateHarness();
+            c2.ParseElement(i2, s2, component,
+                new XElement(JsonNs + "JsonTransaction",
+                    new XAttribute("Id", "TxNotExists"),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("OnlyIfNotExists", "yes"),
+                    new XElement(JsonNs + "PreserveSettings",
+                        new XAttribute("Id", "P1"),
+                        new XAttribute("ElementPath", "$.a"))),
+                ComponentContext());
+            Assert.True(r2.EncounteredError);
+
+            // Inherited On="uninstall" and On="both" must be rejected on PreserveSettings.
+            foreach (var badOn in new[] { "uninstall", "both" })
+            {
+                var (c3, i3, s3, r3) = CreateHarness();
+                c3.ParseElement(i3, s3, component,
+                    new XElement(JsonNs + "JsonTransaction",
+                        new XAttribute("Id", "TxBadOn"),
+                        new XAttribute("File", "[#AppSettings]"),
+                        new XAttribute("On", badOn),
+                        new XElement(JsonNs + "PreserveSettings",
+                            new XAttribute("Id", "P2"),
+                            new XAttribute("ElementPath", "$.a"))),
+                    ComponentContext());
+                Assert.True(r3.EncounteredError);
+            }
         }
 
         [Fact]

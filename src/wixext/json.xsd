@@ -433,8 +433,8 @@
       </xs:appinfo>
       <xs:documentation>
         Groups multiple related JSON file modifications under a single logical element for cleaner authoring
-        and easier management. Supports JsonFile, AppSettings, ConnectionString, and LoggingLevel children
-        and provides inheritable default attributes (child attributes always win).
+        and easier management. Supports JsonFile, AppSettings, ConnectionString, LoggingLevel, and
+        PreserveSettings children and provides inheritable default attributes (child attributes always win).
       </xs:documentation>
     </xs:annotation>
     <xs:complexType>

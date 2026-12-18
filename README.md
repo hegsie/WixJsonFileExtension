@@ -360,7 +360,7 @@ Expands into an immediate `readValue` row (`OnlyIfExists="yes"`) before `Install
 
 ### Grouping with JsonTransaction
 
-For complex JSON manipulations that involve multiple related edits, you can use the `JsonTransaction` element to group `JsonFile`, `AppSettings`, `ConnectionString`, `LoggingLevel`, and `PreserveSettings` children together and share inheritable defaults (`File`, `SchemaFile`, `CreateBackup`, `BackupSuffix`, `RestoreOnUninstall`, `On`, `Sensitive`, `OnlyIfExists`, `OnlyIfNotExists`, `AllowComments`, `CreateFile`, `CreateIfMissing`, `Condition`). Any attribute specified directly on a child element overrides the transaction default.
+For complex JSON manipulations that involve multiple related edits, you can use the `JsonTransaction` element to group `JsonFile`, `AppSettings`, `ConnectionString`, `LoggingLevel`, and `PreserveSettings` children together and share inheritable defaults (`File`, `SchemaFile`, `CreateBackup`, `BackupSuffix`, `RestoreOnUninstall`, `On`, `Sensitive`, `OnlyIfExists`, `OnlyIfNotExists`, `AllowComments`, `CreateFile`, `CreateIfMissing`, `Condition`). Any attribute specified directly on a child element overrides the transaction default. Note that `CreateIfMissing` is inherited only by `JsonFile` `Action="setValue"` children (`AppSettings` controls creation via its own `CreateIfMissing` attribute, which defaults to `yes`), and `PreserveSettings` is install/upgrade-only (cannot inherit `On="uninstall"`, `On="both"`, or `OnlyIfNotExists="yes"`).
 
 **Example:**
 
@@ -1687,16 +1687,15 @@ Values and paths are taken literally: `[PROPERTY]` references are not expanded a
 
 4. **Schema validation errors**
    - Verify the schema file path is correct and the file is accessible during installation
-   - Check that the schema file is valid JSON Schema format
-   - Review the MSI log for specific validation error messages
-   - Note: This extension provides basic schema validation (type checking, required properties). For full JSON Schema Draft 7+ support, ensure your schemas use supported features
+   - Check that the schema file is valid JSON Schema (Draft 4, Draft 6, Draft 7, Draft 2019-09, or Draft 2020-12 via `jsoncons::jsonschema`)
+   - Review the MSI log for specific validation error messages and failing JSON Pointer locations (values are masked as `***` when `Sensitive="yes"` applies to the file)
 
 5. **Property values not expanding**
    - Ensure property names are in uppercase and enclosed in brackets: `[MY_PROPERTY]`
    - Check that the property is set before the JsonFile action executes
    - The compiler will now warn you about lowercase property references
 
-5. **Build-time warnings**
+6. **Build-time warnings**
    - The extension now provides compile-time diagnostics for common issues:
      - **Unescaped brackets**: Warns if square brackets aren't properly escaped as `[\[]` and `[\]]`
      - **Invalid JSONPath syntax**: Detects basic syntax errors in ElementPath
