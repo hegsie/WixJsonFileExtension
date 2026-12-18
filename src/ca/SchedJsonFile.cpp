@@ -103,11 +103,13 @@ static UINT SchedJsonFileCore(
 
     // Files whose pre-transaction content has been captured for rollback (each once), the
     // files to back up before their first modification (file -> suffix), files with any
-    // CreateFile="yes" row in this phase, and files touched by any Sensitive="yes" row.
+    // CreateFile="yes" row in this phase, files touched by any Sensitive="yes" row, and
+    // rows whose optional MSI Condition evaluated to true.
     std::set<std::wstring> capturedFiles;
     std::map<std::wstring, std::wstring> backupFiles;
     std::set<std::wstring> createFiles;
     std::set<std::wstring> sensitiveFiles;
+    std::set<const JSON_FILE_CHANGE*> activeRows;
 
     PMSIHANDLE hView = NULL;
     PMSIHANDLE hRec = NULL;
@@ -180,6 +182,16 @@ static UINT SchedJsonFileCore(
 
     WcaLog(LOGMSG_VERBOSE, "Finished reading WixJsonFile table (%s phase)", jpUninstall == phase ? "uninstall" : "install");
 
+    // Evaluate each row's optional MSI Condition once up front so every pass below (sensitive,
+    // CreateFile, RestoreOnUninstall, CreateBackup, and scheduling) honours it consistently.
+    for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
+    {
+        if (EvaluateJsonRowCondition(hInstall, pxfc->pwzCondition, pxfc->wzId))
+        {
+            activeRows.insert(pxfc);
+        }
+    }
+
     // Track files that have any sensitive row (including readValue) so RestoreOnUninstall and
     // whole-file/neighboring snapshots for that file are masked in the transform and verbose logs.
     for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
@@ -188,19 +200,20 @@ static UINT SchedJsonFileCore(
         if (flags.test(FLAG_SENSITIVE))
         {
             sensitiveFiles.insert(pxfc->pwzFile);
-            if (!flags.test(FLAG_READVALUE) && JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
+            if (activeRows.count(pxfc) && !flags.test(FLAG_READVALUE) &&
+                JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
             {
                 iOptions |= JSON_OPTION_HAS_SENSITIVE;
             }
         }
     }
 
-    // Collect every file where any in-phase write row has CreateFile="yes" so rollback deletes
-    // newly created files even when CreateFile="yes" is on a later row for that file.
+    // Collect every file where any active in-phase write row has CreateFile="yes" so rollback
+    // deletes newly created files even when CreateFile="yes" is on a later row for that file.
     for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
     {
         std::bitset<32> flags(pxfc->iJsonFlags);
-        if (flags.test(FLAG_CREATEFILE) && !flags.test(FLAG_READVALUE) &&
+        if (activeRows.count(pxfc) && flags.test(FLAG_CREATEFILE) && !flags.test(FLAG_READVALUE) &&
             JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
         {
             createFiles.insert(pxfc->pwzFile);
@@ -212,7 +225,7 @@ static UINT SchedJsonFileCore(
         for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
         {
             std::bitset<32> flags(pxfc->iJsonFlags);
-            if (flags.test(FLAG_RESTOREBACKUP) &&
+            if (activeRows.count(pxfc) && flags.test(FLAG_RESTOREBACKUP) &&
                 JsonRowRunsInPhase(TIMING_UNINSTALL, pxfc->isInstalled, pxfc->isAction, jpUninstall) &&
                 sensitiveFiles.count(pxfc->pwzFile))
             {
@@ -240,7 +253,7 @@ static UINT SchedJsonFileCore(
         for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
         {
             std::bitset<32> flags(pxfc->iJsonFlags);
-            if (!flags.test(FLAG_RESTOREBACKUP) || !JsonRowRunsInPhase(TIMING_UNINSTALL, pxfc->isInstalled, pxfc->isAction, jpUninstall))
+            if (!activeRows.count(pxfc) || !flags.test(FLAG_RESTOREBACKUP) || !JsonRowRunsInPhase(TIMING_UNINSTALL, pxfc->isInstalled, pxfc->isAction, jpUninstall))
             {
                 continue;
             }
@@ -303,7 +316,7 @@ static UINT SchedJsonFileCore(
     for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
     {
         std::bitset<32> flags(pxfc->iJsonFlags);
-        if (flags.test(FLAG_CREATEBACKUP) && !flags.test(FLAG_READVALUE) &&
+        if (activeRows.count(pxfc) && flags.test(FLAG_CREATEBACKUP) && !flags.test(FLAG_READVALUE) &&
             JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
         {
             backupFiles.emplace(pxfc->pwzFile, pxfc->pwzBackupSuffix ? pxfc->pwzBackupSuffix : L"");
@@ -314,9 +327,8 @@ static UINT SchedJsonFileCore(
     for (pxfc = pxfcHead; pxfc; pxfc = pxfc->pxfcNext)
     {
         // Only rows timed for this phase whose component is making the matching transition
-        // and whose optional row-level Condition evaluates to true.
-        if (JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase) &&
-            EvaluateJsonRowCondition(hInstall, pxfc->pwzCondition, pxfc->wzId))
+        // and whose optional row-level Condition evaluated to true.
+        if (activeRows.count(pxfc) && JsonRowRunsInPhase(pxfc->iOn, pxfc->isInstalled, pxfc->isAction, phase))
         {
             std::bitset<32> flags(pxfc->iJsonFlags);
             int iRecordFlags = pxfc->iJsonFlags;

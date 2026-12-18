@@ -90,6 +90,9 @@ namespace Hegsie.Wix.JsonExtension
 						case "LoggingLevel":
 							ParseLoggingLevelElement(element, componentId, directoryId, section);
 							break;
+						case "PreserveSettings":
+							ParsePreserveSettingsElement(element, componentId, directoryId, section);
+							break;
 						default:
 							ParseHelper.UnexpectedElement(parentElement, element);
 							break;
@@ -445,6 +448,11 @@ namespace Hegsie.Wix.JsonExtension
 				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "CreateIfMissing", "Action"));
 			}
 
+			if (resolvedCreateIfMissing && resolvedOnlyIfExists)
+			{
+				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "CreateIfMissing", "OnlyIfExists"));
+			}
+
 			if (resolvedCreateBackup)
 			{
 				flags |= (int)JsonFlags.CreateBackup;
@@ -748,10 +756,6 @@ namespace Hegsie.Wix.JsonExtension
 					{
 						Messaging.Write(WarningMessages.PropertyNameShouldBeUppercase(sourceLineNumbers, node.Name.ToString(), property));
 					}
-					if (sensitive)
-					{
-						ValidateSensitivePropertyReferences(node, sourceLineNumbers, "[" + property + "]", section);
-					}
 				}
 			}
 			else if ((action == (int)JsonAction.SetValue || action == (int)JsonAction.ReplaceJsonValue || 
@@ -990,58 +994,6 @@ namespace Hegsie.Wix.JsonExtension
 		}
 
 		/// <summary>
-		/// Warns when Sensitive="yes" references an MSI property declared in the same section without Hidden="yes".
-		/// </summary>
-		internal void ValidateSensitivePropertyReferences(XElement node, SourceLineNumber sourceLineNumbers, string value, IntermediateSection section)
-		{
-			if (string.IsNullOrEmpty(value) || section == null)
-			{
-				return;
-			}
-
-			var matches = PropertyReferencePattern.Matches(value);
-			if (matches.Count == 0)
-			{
-				return;
-			}
-
-			var declaredProperties = new HashSet<string>(System.StringComparer.Ordinal);
-			foreach (var prop in section.Symbols.OfType<PropertySymbol>())
-			{
-				if (prop.Id?.Id != null)
-				{
-					declaredProperties.Add(prop.Id.Id);
-				}
-			}
-
-			var hiddenProperties = new HashSet<string>(System.StringComparer.Ordinal);
-			foreach (var wixProp in section.Symbols.OfType<WixPropertySymbol>())
-			{
-				if (wixProp.Hidden && !string.IsNullOrEmpty(wixProp.PropertyRef))
-				{
-					hiddenProperties.Add(wixProp.PropertyRef);
-				}
-			}
-
-			foreach (Match match in matches)
-			{
-				string propertyRef = match.Groups[1].Value;
-				if (propertyRef.StartsWith("#") || propertyRef.StartsWith("!") ||
-				    propertyRef.StartsWith("$") || propertyRef.StartsWith("%") ||
-				    propertyRef == "\\[" || propertyRef == "\\]")
-				{
-					continue;
-				}
-
-				if (declaredProperties.Contains(propertyRef) && !hiddenProperties.Contains(propertyRef))
-				{
-					Messaging.Write(WarningMessages.SensitivePropertyShouldBeHidden(sourceLineNumbers,
-						node.Name.ToString(), propertyRef));
-				}
-			}
-		}
-
-		/// <summary>
 		/// Validates that a string only contains valid property name characters (alphanumeric, underscore, dot).
 		/// </summary>
 		internal bool IsValidPropertyName(string name)
@@ -1157,6 +1109,11 @@ namespace Hegsie.Wix.JsonExtension
 				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "CreateFile", "OnlyIfExists"));
 			}
 
+			if (defaults.CreateIfMissing == true && defaults.OnlyIfExists == true)
+			{
+				Messaging.Write(ErrorMessages.IllegalAttributeWithOtherAttribute(sourceLineNumbers, node.Name.ToString(), "CreateIfMissing", "OnlyIfExists"));
+			}
+
 			if (Messaging.EncounteredError)
 			{
 				return;
@@ -1192,6 +1149,11 @@ namespace Hegsie.Wix.JsonExtension
 							childCount++;
 							sequenceOffset++;
 							ParseLoggingLevelElement(child, componentId, parentDirectory, section, defaults, childSequence);
+							break;
+						case "PreserveSettings":
+							childCount++;
+							sequenceOffset++;
+							ParsePreserveSettingsElement(child, componentId, parentDirectory, section, defaults, childSequence);
 							break;
 						default:
 							ParseHelper.UnexpectedElement(node, child);
@@ -1264,6 +1226,10 @@ namespace Hegsie.Wix.JsonExtension
 				if (transactionDefaults.CreateFile == true)
 				{
 					flags |= (int)JsonFlags.CreateFile;
+				}
+				if (transactionDefaults.CreateIfMissing == true && (flags & (int)JsonFlags.SetValue) != 0)
+				{
+					flags |= (int)JsonFlags.CreateIfMissing;
 				}
 			}
 
@@ -1605,6 +1571,148 @@ namespace Hegsie.Wix.JsonExtension
 
 			FinalizeCompositeSymbol(node, sourceLineNumbers, id, file, elementPath, level, flags,
 				componentId, sequence, sequenceOverride, null, true, transactionDefaults, section);
+		}
+
+		/// <summary>
+		/// Parses a PreserveSettings composite element that reads an existing JSON subtree into an MSI
+		/// property before InstallFiles and merges it back over the newly installed file when present.
+		/// </summary>
+		private void ParsePreserveSettingsElement(XElement node, string componentId, string parentDirectory,
+			IntermediateSection section, JsonTransactionDefaults transactionDefaults = null, int? sequenceOverride = null)
+		{
+			var sourceLineNumbers = ParseHelper.GetSourceLineNumbers(node);
+			Identifier id = null;
+			string file = null;
+			string elementPath = null;
+			string property = null;
+			string condition = null;
+			int? sequence = null;
+			bool? sensitive = null;
+
+			foreach (var attribute in node.Attributes())
+			{
+				if (string.IsNullOrEmpty(attribute.Name.NamespaceName) || Namespace == attribute.Name.Namespace)
+				{
+					switch (attribute.Name.LocalName)
+					{
+						case "Id":
+							id = ParseHelper.GetAttributeIdentifier(sourceLineNumbers, attribute);
+							break;
+						case "File":
+							file = ParseHelper.GetAttributeValue(sourceLineNumbers, attribute);
+							break;
+						case "ElementPath":
+							elementPath = ParseHelper.GetAttributeValue(sourceLineNumbers, attribute);
+							break;
+						case "Property":
+							property = ParseHelper.GetAttributeValue(sourceLineNumbers, attribute);
+							break;
+						case "Condition":
+							condition = ParseHelper.GetAttributeValue(sourceLineNumbers, attribute);
+							break;
+						case "Sequence":
+							sequence = ToNullableInt(ParseHelper.GetAttributeValue(sourceLineNumbers, attribute));
+							break;
+						case "Sensitive":
+							sensitive = ParseYesNo(node, sourceLineNumbers, attribute, "Sensitive");
+							break;
+						default:
+							ParseHelper.UnexpectedAttribute(node, attribute);
+							break;
+					}
+				}
+			}
+
+			if (string.IsNullOrEmpty(file) && !string.IsNullOrEmpty(transactionDefaults?.File))
+			{
+				file = transactionDefaults.File;
+			}
+
+			if (null == id)
+			{
+				Messaging.Write(ErrorMessages.ExpectedAttribute(sourceLineNumbers, node.Name.ToString(), "Id"));
+			}
+			if (string.IsNullOrEmpty(file))
+			{
+				Messaging.Write(ErrorMessages.ExpectedAttribute(sourceLineNumbers, node.Name.ToString(), "File"));
+			}
+			if (string.IsNullOrEmpty(elementPath))
+			{
+				Messaging.Write(ErrorMessages.ExpectedAttribute(sourceLineNumbers, node.Name.ToString(), "ElementPath"));
+			}
+
+			if (Messaging.EncounteredError)
+			{
+				return;
+			}
+
+			ValidateElementPath(node, sourceLineNumbers, elementPath, (int)JsonAction.ReadValue);
+
+			if (string.IsNullOrEmpty(property))
+			{
+				property = "WIXJSON_PRESERVE_" + Regex.Replace(id.Id.ToUpperInvariant(), @"[^A-Z0-9_]", "_");
+			}
+			else if (property != property.ToUpperInvariant())
+			{
+				Messaging.Write(WarningMessages.PropertyNameShouldBeUppercase(sourceLineNumbers, node.Name.ToString(), property));
+			}
+
+			string resolvedCondition = !string.IsNullOrEmpty(condition)
+				? condition
+				: (!string.IsNullOrEmpty(transactionDefaults?.Condition)
+					? $"({transactionDefaults.Condition}) AND {property}"
+					: property);
+
+			bool resolvedSensitive = sensitive ?? transactionDefaults?.Sensitive ?? false;
+			int resolvedSequence = ResolveSequence(sequence, sequenceOverride);
+
+			int readFlags = (int)JsonFlags.ReadValue | (int)JsonFlags.OnlyIfExists;
+			if (transactionDefaults?.AllowComments == true)
+			{
+				readFlags |= (int)JsonFlags.AllowComments;
+			}
+			if (resolvedSensitive)
+			{
+				readFlags |= (int)JsonFlags.Sensitive;
+			}
+
+			var readId = new Identifier(AccessModifier.Section, id.Id + "_Read");
+			section.AddSymbol(new JsonFileSymbol(sourceLineNumbers, readId)
+			{
+				File = file,
+				ElementPath = elementPath,
+				Property = property,
+				Flags = readFlags,
+				ComponentRef = componentId,
+				Sequence = resolvedSequence,
+				On = (int)JsonTiming.Install
+			});
+
+			const CustomActionPlatforms allPlatforms = CustomActionPlatforms.X86 | CustomActionPlatforms.X64 | CustomActionPlatforms.ARM64;
+			ParseHelper.CreateCustomActionReference(sourceLineNumbers, section, "WixPropertyJsonFile", Context.Platform, allPlatforms);
+
+			var restoreDefaults = transactionDefaults == null
+				? new JsonTransactionDefaults { Condition = resolvedCondition }
+				: new JsonTransactionDefaults
+				{
+					File = transactionDefaults.File,
+					SchemaFile = transactionDefaults.SchemaFile,
+					CreateBackup = transactionDefaults.CreateBackup,
+					BackupSuffix = transactionDefaults.BackupSuffix,
+					RestoreOnUninstall = transactionDefaults.RestoreOnUninstall,
+					On = transactionDefaults.On,
+					Sensitive = transactionDefaults.Sensitive,
+					OnlyIfExists = transactionDefaults.OnlyIfExists,
+					OnlyIfNotExists = transactionDefaults.OnlyIfNotExists,
+					AllowComments = transactionDefaults.AllowComments,
+					CreateFile = transactionDefaults.CreateFile,
+					CreateIfMissing = transactionDefaults.CreateIfMissing,
+					Condition = resolvedCondition
+				};
+
+			var restoreId = new Identifier(AccessModifier.Section, id.Id + "_Restore");
+			FinalizeCompositeSymbol(node, sourceLineNumbers, restoreId, file, elementPath, "[" + property + "]",
+				(int)JsonFlags.MergeJson, componentId, sequence, sequenceOverride, sensitive, false, restoreDefaults, section);
 		}
 	}
 

@@ -328,6 +328,29 @@ Simplified syntax for .NET logging configuration:
 - `Category` - Logging category (default: "Default", also supports "Microsoft", "System", or custom namespaces)
 - `Level` - Log level (Trace, Debug, Information, Warning, Error, Critical, None)
 
+#### Json:PreserveSettings
+
+High-level composite element for preserving an existing JSON object subtree across upgrades and reinstalls:
+
+```xml
+<Json:PreserveSettings
+  Id="PreserveCustom"
+  File="[#AppSettings]"
+  ElementPath="$.CustomSettings"
+  Sensitive="no"
+  Sequence="10" />
+```
+
+Expands into an immediate `readValue` row (`OnlyIfExists="yes"`) before `InstallFiles` and a conditional deferred `mergeJson` restore row (`Condition="<Property>"`) after `InstallFiles`, so fresh installs skip cleanly and upgrades deep-merge the user's existing subtree back onto the newly installed file.
+
+**Attributes:**
+- `File` - Path to the JSON file (optional when nested in a `JsonTransaction` that sets `File`)
+- `ElementPath` - JSONPath to the JSON object subtree to preserve (e.g. `$.CustomSettings` or `$`)
+- `Property` - (Optional) Uppercase MSI property name carrying the snapshot (defaults to `WIXJSON_PRESERVE_<ID>`)
+- `Condition` - (Optional) MSI condition guarding the restore `mergeJson` row (defaults to the property name)
+- `Sensitive` - (Optional) Mask the preserved subtree in MSI and transform logs (default: `no`)
+- `Sequence` - (Optional) Relative ordering for the restore row (default: `1`)
+
 **Benefits of Composite Elements:**
 - 🎯 **Cleaner syntax** - Less verbose than low-level JsonFile elements
 - 📚 **Self-documenting** - Element names clearly indicate purpose
@@ -337,7 +360,7 @@ Simplified syntax for .NET logging configuration:
 
 ### Grouping with JsonTransaction
 
-For complex JSON manipulations that involve multiple related edits, you can use the `JsonTransaction` element to group `JsonFile`, `AppSettings`, `ConnectionString`, and `LoggingLevel` children together and share inheritable defaults (`File`, `SchemaFile`, `CreateBackup`, `BackupSuffix`, `RestoreOnUninstall`, `On`, `Sensitive`, `OnlyIfExists`, `OnlyIfNotExists`, `AllowComments`, `CreateFile`, `CreateIfMissing`, `Condition`). Any attribute specified directly on a child element overrides the transaction default.
+For complex JSON manipulations that involve multiple related edits, you can use the `JsonTransaction` element to group `JsonFile`, `AppSettings`, `ConnectionString`, `LoggingLevel`, and `PreserveSettings` children together and share inheritable defaults (`File`, `SchemaFile`, `CreateBackup`, `BackupSuffix`, `RestoreOnUninstall`, `On`, `Sensitive`, `OnlyIfExists`, `OnlyIfNotExists`, `AllowComments`, `CreateFile`, `CreateIfMissing`, `Condition`). Any attribute specified directly on a child element overrides the transaction default.
 
 **Example:**
 

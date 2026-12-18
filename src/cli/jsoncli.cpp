@@ -317,6 +317,7 @@ static int RunWxsPreview(const std::wstring& wxsPath, const std::wstring& fileOv
         if (IsYes(getAttr(L"OnlyIfNotExists"))) flags |= 1 << FLAG_ONLYIFNOTEXISTS;
         if (IsYes(getAttr(L"AllowComments"))) flags |= 1 << FLAG_ALLOWCOMMENTS;
         if (IsYes(getAttr(L"CreateFile"))) flags |= 1 << FLAG_CREATEFILE;
+        if (IsYes(getAttr(L"CreateIfMissing"))) flags |= 1 << FLAG_CREATEIFMISSING;
         if (IsYes(getAttr(L"Sensitive"))) flags |= 1 << FLAG_SENSITIVE;
         if (!schema.empty()) flags |= 1 << FLAG_VALIDATESCHEMA;
 

@@ -405,6 +405,21 @@ jobs:
         Write-Host "Sensitive (issue #63):"
         Check ($set.Sensitive.ApiKey -eq 'SuperSecretApiKey_987654321') "Sensitive=yes wrote the original unmasked value to settings.json"
 
+        Write-Host "v7.3-v8.0 features (OnlyIfNotExists, mergeJson, CreateIfMissing, Condition, CreateFile):"
+        Check ($set.Application.Name -eq 'MyApplication') "OnlyIfNotExists=yes skipped existing Application.Name"
+        Check ($set.OnlyIfNotExists.Created -eq 'CreatedOnce') "OnlyIfNotExists=yes created missing /OnlyIfNotExists/Created"
+        Check ($set.Merged.Enabled -eq $true -and $set.Merged.Count -eq 7) "mergeJson merged nested object into settings.json"
+        Check ($set.Upsert.Nested.Key -eq 'Upserted') "CreateIfMissing=yes created $.Upsert.Nested.Key"
+        Check ($set.Upsert.Items[0].Name -eq 'FirstItem') "CreateIfMissing=yes created JSON array $.Upsert.Items[0].Name"
+        Check ($set.Condition.Included -eq $true) "Condition='1=1' row executed"
+        Check (-not ($set.Condition.PSObject.Properties.Name -contains 'Excluded')) "Condition='1=0' row was skipped"
+        $createdPath = Join-Path $installDir "created.json"
+        Check (Test-Path $createdPath) "CreateFile=yes initialized missing created.json"
+        if (Test-Path $createdPath) {
+          $createdJson = Get-Content -Path $createdPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          Check ($createdJson.created -eq $true) "CreateFile=yes wrote $.created=true to created.json"
+        }
+
         if ($script:failed) { Write-Host "`nOne or more flag-type assertions FAILED"; exit 1 }
         Write-Host "`n✓ All installed-JSON flag-type assertions passed"
 

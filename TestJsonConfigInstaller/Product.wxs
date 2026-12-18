@@ -317,6 +317,17 @@
              masking it as ****** in MSI logs (including verbose/dry-run) and the transform log. -->
         <Json:JsonFile Id="sensitiveCreate" File="[#EmptyConfig]" ElementPath="/Sensitive/ApiKey" Value="InitialSecret_111" Action="createJsonPointerValue" Sensitive="yes" Sequence="18" />
         <Json:JsonFile Id="sensitiveUpdate" File="[#EmptyConfig]" ElementPath="$.Sensitive.ApiKey" Value="SuperSecretApiKey_987654321" Action="setValue" Sensitive="yes" Sequence="19" />
+
+        <!-- v7.3-v8.0 E2E coverage: OnlyIfNotExists, mergeJson, CreateIfMissing, row-level Condition, PreserveSettings, CreateFile -->
+        <Json:JsonFile Id="onlyIfNotExistsSkip" File="[#EmptyConfig]" ElementPath="$.Application.Name" Value="ShouldNotOverwrite" Action="setValue" OnlyIfNotExists="yes" Sequence="20" />
+        <Json:JsonFile Id="onlyIfNotExistsCreate" File="[#EmptyConfig]" ElementPath="/OnlyIfNotExists/Created" Value="CreatedOnce" Action="createJsonPointerValue" OnlyIfNotExists="yes" Sequence="21" />
+        <Json:JsonFile Id="mergeJsonPatch" File="[#EmptyConfig]" ElementPath="$" Value='{"Merged":{"Enabled":true,"Count":7}}' Formatted="no" Action="mergeJson" Sequence="22" />
+        <Json:JsonFile Id="upsertNested" File="[#EmptyConfig]" ElementPath="$.Upsert.Nested.Key" Value="Upserted" Action="setValue" CreateIfMissing="yes" Sequence="23" />
+        <Json:JsonFile Id="upsertArrayItem" File="[#EmptyConfig]" ElementPath="$.Upsert.Items[\[]0[\]].Name" Value="FirstItem" Action="setValue" CreateIfMissing="yes" Sequence="24" />
+        <Json:JsonFile Id="condTrueRow" File="[#EmptyConfig]" ElementPath="$.Condition.Included" Value="yes" ValueType="boolean" Action="setValue" CreateIfMissing="yes" Condition="1=1" Sequence="25" />
+        <Json:JsonFile Id="condFalseRow" File="[#EmptyConfig]" ElementPath="$.Condition.Excluded" Value="yes" ValueType="boolean" Action="setValue" CreateIfMissing="yes" Condition="1=0" Sequence="26" />
+        <Json:PreserveSettings Id="PreserveMerged" File="[#EmptyConfig]" ElementPath="$.Merged" Sequence="27" />
+        <Json:JsonFile Id="createNewFile" File="[INSTALLFOLDER]created.json" ElementPath="$.created" Value="true" Action="setValue" CreateFile="yes" CreateIfMissing="yes" Sequence="28" />
       </Component>
 
       <!-- Install/uninstall timing (On attribute) coverage against a JSON file that outlives the

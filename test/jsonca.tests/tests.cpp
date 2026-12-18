@@ -1236,6 +1236,47 @@ static void Test_SetValue_CreateIfMissing_UpsertsNestedAndRejectsWildcard()
     RemoveFile(path);
 }
 
+static void Test_SetValue_CreateIfMissing_CreatesArraysAndRejectsOutOfBounds()
+{
+    std::wstring path = WriteTempJson("{\"scalar\":123}");
+
+    // Creating $.items[0].name creates an actual JSON array (not {"0": ...})
+    HRESULT hr = UpdateJsonFile(path.c_str(), L"$.items[0].name", L"first",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+    json j = ReadJson(path);
+    CHECK(j["items"].is_array());
+    CHECK(j["items"].size() == 1);
+    CHECK(j["items"][0]["name"].as<std::string>() == "first");
+
+    // Appending at index == size succeeds
+    hr = UpdateJsonFile(path.c_str(), L"$.items[1].name", L"second",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+    j = ReadJson(path);
+    CHECK(j["items"].size() == 2);
+    CHECK(j["items"][1]["name"].as<std::string>() == "second");
+
+    // Quoted numeric key stays an object key
+    hr = UpdateJsonFile(path.c_str(), L"$['0']", L"zero-key",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(SUCCEEDED(hr));
+    j = ReadJson(path);
+    CHECK(j["0"].as<std::string>() == "zero-key");
+
+    // Out-of-bounds array index fails with E_INVALIDARG
+    hr = UpdateJsonFile(path.c_str(), L"$.items[5].name", L"bad",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(hr == E_INVALIDARG);
+
+    // Traversing through a scalar fails with E_INVALIDARG
+    hr = UpdateJsonFile(path.c_str(), L"$.scalar.child", L"bad",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_CREATEIFMISSING), -1, L"", 0, NULL);
+    CHECK(hr == E_INVALIDARG);
+
+    RemoveFile(path);
+}
+
 static void WriteJUnit(const std::string& path)
 {
     int failures = 0;
@@ -1333,6 +1374,7 @@ int main(int argc, char** argv)
     RunTest("UpdateJsonFile_MaskSnapshotsOption", Test_UpdateJsonFile_MaskSnapshotsOption);
     RunTest("TryJsonPathToJsonPointer_DeterministicAndNonDeterministic", Test_TryJsonPathToJsonPointer_DeterministicAndNonDeterministic);
     RunTest("SetValue_CreateIfMissing_UpsertsNestedAndRejectsWildcard", Test_SetValue_CreateIfMissing_UpsertsNestedAndRejectsWildcard);
+    RunTest("SetValue_CreateIfMissing_CreatesArraysAndRejectsOutOfBounds", Test_SetValue_CreateIfMissing_CreatesArraysAndRejectsOutOfBounds);
 
     std::string out = (argc > 1) ? argv[1] : "cpp-tests.xml";
     WriteJUnit(out);

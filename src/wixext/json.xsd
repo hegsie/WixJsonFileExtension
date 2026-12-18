@@ -838,4 +838,86 @@
     </xs:complexType>
   </xs:element>
 
+  <xs:element name="PreserveSettings">
+    <xs:annotation>
+      <xs:appinfo>
+        <xse:parent namespace="http://wixtoolset.org/schemas/v4/wxs" ref="Component" />
+        <xse:parent namespace="http://schemas.hegsie.com/wix/JsonExtension" ref="JsonTransaction" />
+      </xs:appinfo>
+      <xs:documentation>
+        High-level composite element for preserving an existing JSON object subtree across upgrades and reinstalls.
+        Expands into an immediate readValue action (with OnlyIfExists="yes") before InstallFiles and a conditional
+        deferred mergeJson action that restores the captured JSON object over the newly installed file.
+      </xs:documentation>
+    </xs:annotation>
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:any namespace="##other" processContents="lax">
+          <xs:annotation>
+            <xs:documentation>
+              Extensibility point in the WiX XML Schema.
+            </xs:documentation>
+          </xs:annotation>
+        </xs:any>
+      </xs:choice>
+      <xs:attribute name="Id" type="xs:string" use="required">
+        <xs:annotation>
+          <xs:documentation>
+            Unique identifier for this preserve-settings rule. Generates &lt;Id&gt;_Read and &lt;Id&gt;_Restore rows.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="File" type="xs:string">
+        <xs:annotation>
+          <xs:documentation>
+            Path to the JSON file whose subtree should be preserved. Optional when nested inside a JsonTransaction that specifies File.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="ElementPath" type="xs:string" use="required">
+        <xs:annotation>
+          <xs:documentation>
+            JSONPath to the JSON object subtree to preserve across upgrades (e.g., $.CustomSettings or $).
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="Property" type="xs:string">
+        <xs:annotation>
+          <xs:documentation>
+            Optional uppercase MSI property name used to carry the captured JSON snapshot between immediate read and deferred merge.
+            Defaults to WIXJSON_PRESERVE_&lt;ID&gt;.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="Condition" type="xs:string">
+        <xs:annotation>
+          <xs:documentation>
+            Optional MSI condition controlling when the restore mergeJson row runs. Defaults to the Property name (truthy when non-empty).
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="Sensitive" type="wxs:YesNoTypeUnion" default="no">
+        <xs:annotation>
+          <xs:documentation>
+            When set to 'yes', masks the preserved JSON subtree in MSI and transform logs on both the read and restore actions.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="Sequence" type="wxs:Integer" default="1">
+        <xs:annotation>
+          <xs:documentation>
+            Order in which the restore mergeJson operation runs relative to other rows on the same file (default: 1).
+          </xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:anyAttribute namespace="##other" processContents="lax">
+        <xs:annotation>
+          <xs:documentation>
+            Extensibility point in the WiX XML Schema.
+          </xs:documentation>
+        </xs:annotation>
+      </xs:anyAttribute>
+    </xs:complexType>
+  </xs:element>
+
 </xs:schema>

@@ -5,6 +5,11 @@ LPCWSTR vcsJsonFileQuery = L"SELECT `WixJsonFile`.`JsonConfig`, `WixJsonFile`.`F
                            L"`WixJsonFile`.`Value`, `WixJsonFile`.`DefaultValue`, `WixJsonFile`.`Flags`, `WixJsonFile`.`Component_`, `WixJsonFile`.`Property`, `Component`.`Attributes`, `WixJsonFile`.`Index`, `WixJsonFile`.`SchemaFile`, `WixJsonFile`.`On`, `WixJsonFile`.`BackupSuffix`, `WixJsonFile`.`ValueType`, `WixJsonFile`.`Culture`, `WixJsonFile`.`Condition` FROM `WixJsonFile`,`Component` "
                            L"WHERE `WixJsonFile`.`Component_`=`Component`.`Component` ORDER BY `File`, `Sequence`";
 
+// Legacy query for MSIs built before v8.0 that lack the optional Condition column.
+LPCWSTR vcsJsonFileQueryLegacy = L"SELECT `WixJsonFile`.`JsonConfig`, `WixJsonFile`.`File`, `WixJsonFile`.`ElementPath`, "
+                                 L"`WixJsonFile`.`Value`, `WixJsonFile`.`DefaultValue`, `WixJsonFile`.`Flags`, `WixJsonFile`.`Component_`, `WixJsonFile`.`Property`, `Component`.`Attributes`, `WixJsonFile`.`Index`, `WixJsonFile`.`SchemaFile`, `WixJsonFile`.`On`, `WixJsonFile`.`BackupSuffix`, `WixJsonFile`.`ValueType`, `WixJsonFile`.`Culture` FROM `WixJsonFile`,`Component` "
+                                 L"WHERE `WixJsonFile`.`Component_`=`Component`.`Component` ORDER BY `File`, `Sequence`";
+
 static HRESULT AddJsonFileChangeToList(
     __inout JSON_FILE_CHANGE **ppxfcHead,
     __inout JSON_FILE_CHANGE **ppxfcTail)
@@ -47,6 +52,7 @@ HRESULT ReadJsonFileTable(
     PMSIHANDLE hRec = NULL;
 
     LPWSTR pwzData = NULL;
+    bool fHasConditionColumn = true;
 
     // check to see if necessary tables are specified
     if (S_FALSE == WcaTableExists(L"WixJsonFile"))
@@ -54,8 +60,14 @@ HRESULT ReadJsonFileTable(
         ExitFunction1(hr = S_FALSE)
     }
 
-    // loop through all the xml configurations
+    // loop through all the xml configurations (fall back to legacy 15-column query if Condition column is absent)
     hr = WcaOpenExecuteView(vcsJsonFileQuery, &hView);
+    if (FAILED(hr))
+    {
+        WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Condition column not present, falling back to legacy WixJsonFile query (hr=0x%08X)", static_cast<unsigned int>(hr));
+        fHasConditionColumn = false;
+        hr = WcaOpenExecuteView(vcsJsonFileQueryLegacy, &hView);
+    }
     ExitOnFailure(hr, "failed to open view on WixJsonFile table")
 
     while (S_OK == (hr = WcaFetchRecord(hView, &hRec)))
@@ -184,10 +196,18 @@ HRESULT ReadJsonFileTable(
         ExitOnFailure(hr, "failed to allocate buffer for culture")
 
         // Get the optional row-level MSI condition (raw, evaluated by MsiEvaluateConditionW)
-        hr = WcaGetRecordString(hRec, jfqCondition, &pwzData);
-        ExitOnFailure(hr, "failed to get Condition for WixJsonFile: %ls", (*ppxfcTail)->wzId)
-        hr = StrAllocString(&(*ppxfcTail)->pwzCondition, pwzData, 0);
-        ExitOnFailure(hr, "failed to allocate buffer for condition")
+        if (fHasConditionColumn)
+        {
+            hr = WcaGetRecordString(hRec, jfqCondition, &pwzData);
+            ExitOnFailure(hr, "failed to get Condition for WixJsonFile: %ls", (*ppxfcTail)->wzId)
+            hr = StrAllocString(&(*ppxfcTail)->pwzCondition, pwzData, 0);
+            ExitOnFailure(hr, "failed to allocate buffer for condition")
+        }
+        else
+        {
+            hr = StrAllocString(&(*ppxfcTail)->pwzCondition, L"", 0);
+            ExitOnFailure(hr, "failed to allocate empty condition")
+        }
     }
 
     // if we looped through all records all is well
