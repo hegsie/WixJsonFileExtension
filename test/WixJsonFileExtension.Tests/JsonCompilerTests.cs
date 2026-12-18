@@ -1125,12 +1125,72 @@ namespace WixJsonFileExtension.Tests
         }
 
         [Fact]
+        public void AppSettings_CreateIfMissingNo_DoesNotInheritTransactionCreationFlags()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component", new XAttribute("Id", "C1"));
+
+            compiler.ParseElement(intermediate, section, component,
+                new XElement(JsonNs + "JsonTransaction",
+                    new XAttribute("Id", "TxCreate"),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("CreateIfMissing", "yes"),
+                    new XAttribute("CreateFile", "yes"),
+                    new XElement(JsonNs + "AppSettings",
+                        new XAttribute("Id", "AppNoCreate"),
+                        new XAttribute("Key", "Feature.Mode"),
+                        new XAttribute("Value", "Strict"),
+                        new XAttribute("CreateIfMissing", "no"))),
+                ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbol = Assert.Single(section.Symbols.OfType<JsonFileSymbol>());
+            Assert.NotEqual(0, symbol.Flags & (int)JsonFlags.SetValue);
+            Assert.NotEqual(0, symbol.Flags & (int)JsonFlags.OnlyIfExists);
+            Assert.Equal(0, symbol.Flags & (int)JsonFlags.CreateIfMissing);
+            Assert.Equal(0, symbol.Flags & (int)JsonFlags.CreateFile);
+        }
+
+        [Fact]
+        public void PreserveSettings_LongId_ProducesBoundedDistinctPrimaryKeys()
+        {
+            var (compiler, intermediate, section, recorded) = CreateHarness();
+            var component = new XElement(WixNs + "Component", new XAttribute("Id", "C1"));
+            string longIdA = new string('A', 68) + "1";
+            string longIdB = new string('A', 68) + "2";
+
+            compiler.ParseElement(intermediate, section, component,
+                new XElement(JsonNs + "PreserveSettings",
+                    new XAttribute("Id", longIdA),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("ElementPath", "$.a")),
+                ComponentContext());
+            compiler.ParseElement(intermediate, section, component,
+                new XElement(JsonNs + "PreserveSettings",
+                    new XAttribute("Id", longIdB),
+                    new XAttribute("File", "[#AppSettings]"),
+                    new XAttribute("ElementPath", "$.b")),
+                ComponentContext());
+
+            Assert.False(recorded.EncounteredError);
+            var symbols = section.Symbols.OfType<JsonFileSymbol>().ToList();
+            Assert.Equal(4, symbols.Count);
+            Assert.All(symbols, s => Assert.True(s.Id.Id.Length <= 72, $"Row id '{s.Id.Id}' exceeded 72 chars"));
+            Assert.Equal(4, symbols.Select(s => s.Id.Id).Distinct().Count());
+        }
+
+        [Fact]
         public void FlagsColumnDefinition_AllowsHighBitFlags()
         {
             var flagsCol = System.Array.Find(JsonFileTableDefinitions.JsonFile.Columns, c => c.Name == "Flags");
             Assert.NotNull(flagsCol);
             Assert.True(flagsCol.MaxValue >= (int)JsonFlags.CreateIfMissing);
             Assert.Contains(JsonFileTableDefinitions.JsonFile.Columns, c => c.Name == "Condition");
+
+            var propertyCol = System.Array.Find(JsonFileTableDefinitions.JsonFile.Columns, c => c.Name == "Property");
+            Assert.NotNull(propertyCol);
+            Assert.Equal(WixToolset.Data.WindowsInstaller.ColumnCategory.Identifier, propertyCol.Category);
+            Assert.Equal(WixToolset.Data.WindowsInstaller.ColumnModularizeType.Column, propertyCol.ModularizeType);
         }
     }
 }

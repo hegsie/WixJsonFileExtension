@@ -23,9 +23,7 @@ struct DeferredJsonRecord
 
 static std::wstring NormalizeKey(const std::wstring& path)
 {
-    std::wstring key = NormalizeWindowsPath(path.c_str());
-    std::transform(key.begin(), key.end(), key.begin(), [](wchar_t ch) { return static_cast<wchar_t>(::towlower(ch)); });
-    return key;
+    return NormalizePathKey(path.c_str());
 }
 
 static void EmitLocalizedMsiError(HRESULT hr, const std::wstring& file, const std::wstring& elementPath)

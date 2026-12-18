@@ -210,7 +210,7 @@
           <xs:documentation>
             The action to perform on the JSON file. Default is 'setValue'.
             Choose from: readValue, setValue, deleteValue, replaceJsonValue, createJsonPointerValue,
-            appendArray, insertArray, removeArrayElement, distinctValues.
+            appendArray, insertArray, removeArrayElement, distinctValues, mergeJson, mergeFile.
           </xs:documentation>
         </xs:annotation>
       </xs:attribute>
@@ -702,8 +702,8 @@
       </xs:appinfo>
       <xs:documentation>
         High-level element for configuring database connection strings in .NET configuration files.
-        Automatically creates or updates the ConnectionStrings section in appsettings.json files
-        following .NET conventions.
+        Updates $.ConnectionStrings.{Name} in appsettings.json files following .NET conventions.
+        To create missing parent objects automatically, nest inside a JsonTransaction with CreateIfMissing="yes".
       </xs:documentation>
     </xs:annotation>
     <xs:complexType>
@@ -783,8 +783,8 @@
       </xs:appinfo>
       <xs:documentation>
         High-level element for configuring logging levels in .NET configuration files.
-        Automatically creates or updates the Logging.LogLevel section in appsettings.json files
-        following .NET logging conventions.
+        Updates $.Logging.LogLevel.{Category} in appsettings.json files following .NET logging conventions.
+        To create missing parent objects automatically, nest inside a JsonTransaction with CreateIfMissing="yes".
       </xs:documentation>
     </xs:annotation>
     <xs:complexType>

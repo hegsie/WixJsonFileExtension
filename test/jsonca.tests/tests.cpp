@@ -1175,6 +1175,42 @@ static void Test_UpdateJsonFile_MaskSnapshotsOption()
     CHECK(trace.before == JSON_SENSITIVE_MASK);
     CHECK(trace.after == JSON_SENSITIVE_MASK);
     CHECK(ReadJson(f)["public"].as<std::string>() == "changed");
+
+    // Failing schema validation with JSON_OPTION_MASK_SNAPSHOTS (without FLAG_SENSITIVE)
+    // must mask instance locations and violation messages in logged diagnostics.
+    auto schema = WriteTempJson("{\"type\":\"object\",\"properties\":{\"secret\":{\"type\":\"integer\"}}}\n");
+    JSON_OPERATION_TRACE maskedTrace;
+    HRESULT hrMasked = UpdateJsonFile(f.c_str(), L"$.public", L"changed2",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_VALIDATESCHEMA), -1, schema.c_str(),
+        JSON_OPTION_MASK_SNAPSHOTS, &maskedTrace);
+    CHECK(hrMasked == HRESULT_FROM_WIN32(ERROR_INVALID_DATA));
+    CHECK(!maskedTrace.schemaViolations.empty());
+    for (const auto& line : maskedTrace.schemaViolations)
+    {
+        CHECK(line.find(JSON_SENSITIVE_MASK) != std::string::npos);
+        CHECK(line.find("/secret") == std::string::npos);
+        CHECK(line.find("s3cr3t") == std::string::npos);
+    }
+
+    // Without JSON_OPTION_MASK_SNAPSHOTS, the failing instance location is logged unmasked.
+    JSON_OPERATION_TRACE unmaskedTrace;
+    HRESULT hrUnmasked = UpdateJsonFile(f.c_str(), L"$.public", L"changed3",
+        (1 << FLAG_SETVALUE) | (1 << FLAG_VALIDATESCHEMA), -1, schema.c_str(),
+        0, &unmaskedTrace);
+    CHECK(hrUnmasked == HRESULT_FROM_WIN32(ERROR_INVALID_DATA));
+    CHECK(!unmaskedTrace.schemaViolations.empty());
+    CHECK(unmaskedTrace.schemaViolations[0].find("/secret") != std::string::npos);
+}
+
+static void Test_NormalizePathKey_CanonicalizesCaseSeparatorsAndPrefixes()
+{
+    std::wstring canonical = NormalizePathKey(L"C:\\Config\\App\\settings.json");
+    CHECK(NormalizePathKey(L"c:/config/app/settings.json") == canonical);
+    CHECK(NormalizePathKey(L"C:\\Config\\.\\sub\\..\\App\\SETTINGS.JSON") == canonical);
+    CHECK(NormalizePathKey(L"\\\\?\\C:\\Config\\App\\settings.json") == canonical);
+    CHECK(NormalizePathKey(L"\\\\?\\UNC\\Server\\Share\\cfg.json") == NormalizePathKey(L"//server/share/CFG.JSON"));
+    CHECK(NormalizePathKey(NULL).empty());
+    CHECK(NormalizePathKey(L"").empty());
 }
 
 static void Test_TryJsonPathToJsonPointer_DeterministicAndNonDeterministic()
@@ -1396,6 +1432,7 @@ int main(int argc, char** argv)
     RunTest("ScopedJsonFileBatch_MultipleOpsSingleCommit_AndDiscard", Test_ScopedJsonFileBatch_MultipleOpsSingleCommit_AndDiscard);
     RunTest("MapJsonHresultToMsiError_AndSchemaInvalidData", Test_MapJsonHresultToMsiError_AndSchemaInvalidData);
     RunTest("UpdateJsonFile_MaskSnapshotsOption", Test_UpdateJsonFile_MaskSnapshotsOption);
+    RunTest("NormalizePathKey_CanonicalizesCaseSeparatorsAndPrefixes", Test_NormalizePathKey_CanonicalizesCaseSeparatorsAndPrefixes);
     RunTest("TryJsonPathToJsonPointer_DeterministicAndNonDeterministic", Test_TryJsonPathToJsonPointer_DeterministicAndNonDeterministic);
     RunTest("SetValue_CreateIfMissing_UpsertsNestedAndRejectsWildcard", Test_SetValue_CreateIfMissing_UpsertsNestedAndRejectsWildcard);
     RunTest("SetValue_CreateIfMissing_CreatesArraysAndRejectsOutOfBounds", Test_SetValue_CreateIfMissing_CreatesArraysAndRejectsOutOfBounds);

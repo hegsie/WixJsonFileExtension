@@ -221,6 +221,7 @@ struct JSON_OPERATION_TRACE
     std::string before;   // serialized value(s) at ElementPath before the operation (see DescribeJsonAtPath)
     std::string after;    // ... and after it; empty when nothing was written
     std::string outcome;  // "applied", "skipped" (OnlyIfExists), "dry-run" or "failed"
+    std::vector<std::string> schemaViolations; // formatted schema validation log lines, if any
 };
 
 HRESULT UpdateJsonFile(
@@ -261,7 +262,7 @@ HRESULT AppendJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath, 
 HRESULT InsertJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, int iIndex, int iValueType = jvtAuto, __in_z_opt LPCWSTR wzCulture = NULL, bool fSensitive = false);
 HRESULT RemoveJsonArrayElement(__in_z LPCWSTR wzFile, const std::string& sElementPath, __in_z LPCWSTR wzValue, int iValueType = jvtAuto, __in_z_opt LPCWSTR wzCulture = NULL, bool fSensitive = false);
 HRESULT DistinctJsonArray(__in_z LPCWSTR wzFile, const std::string& sElementPath);
-HRESULT ValidateJsonSchema(__in_z LPCWSTR wzFile, __in_z LPCWSTR wzSchemaFile, bool fSensitive = false);
+HRESULT ValidateJsonSchema(__in_z LPCWSTR wzFile, __in_z LPCWSTR wzSchemaFile, bool fSensitive = false, __out_opt std::vector<std::string>* pViolationLogs = NULL);
 
 std::string GetLastErrorAsString();
 HRESULT ReturnLastError(const std::string& action);
@@ -284,6 +285,7 @@ struct JSON_FILE_FORMAT
     eJsonEncoding encoding;  // original text encoding / BOM
 };
 std::wstring NormalizeWindowsPath(__in_z LPCWSTR wzPath);
+std::wstring NormalizePathKey(__in_z LPCWSTR wzPath);
 bool IsTransientFileLockError(DWORD dwError);
 HRESULT ReadJsonTextUtf8(__in_z LPCWSTR wzFile, std::string& utf8Out, __out_opt eJsonEncoding* pEncoding = NULL);
 std::string StripJsonCommentsAndTrailingCommas(const std::string& input);

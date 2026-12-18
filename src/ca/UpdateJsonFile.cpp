@@ -425,7 +425,7 @@ HRESULT UpdateJsonFile(
         flags.test(FLAG_VALIDATESCHEMA) && wzSchemaFile != NULL && L'\0' != *wzSchemaFile)
     {
         WcaLog(LOGMSG_VERBOSE, "Validating JSON against schema: %ls", wzSchemaFile);
-        hr = ValidateJsonSchema(wzFile, wzSchemaFile, fMaskSnapshots);
+        hr = ValidateJsonSchema(wzFile, wzSchemaFile, fMaskSnapshots, pTrace ? &pTrace->schemaViolations : NULL);
         if (FAILED(hr))
         {
             WcaLog(LOGMSG_STANDARD, "Schema validation failed");

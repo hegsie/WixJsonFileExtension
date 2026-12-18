@@ -22,7 +22,7 @@ namespace Hegsie.Wix.JsonExtension.Table
 				            "createFile=524288, createIfMissing=1048576"),
 				new ColumnDefinition("Component_", ColumnType.String, 72, primaryKey: false, nullable: false, ColumnCategory.Identifier, keyTable: "Component", keyColumn: 1, description: "Foreign key, Component used to determine install state", modularizeType: ColumnModularizeType.Column),
 				new ColumnDefinition("Sequence", ColumnType.Number, 2, primaryKey: false, nullable: true, ColumnCategory.Unknown, description: "Order to execute the JSON file modifications."),
-				new ColumnDefinition("Property", ColumnType.String, 0, primaryKey: false, nullable: true, ColumnCategory.Unknown, description: "Property to load the json value into when executing a readValue action"),
+				new ColumnDefinition("Property", ColumnType.String, 0, primaryKey: false, nullable: true, ColumnCategory.Identifier, description: "Property to load the json value into when executing a readValue action", modularizeType: ColumnModularizeType.Column),
 				new ColumnDefinition("Index", ColumnType.Number, 4, primaryKey: false, nullable: true, ColumnCategory.Unknown, description: "Index for array insert operations. -1 or omitted means append to end."),
 				new ColumnDefinition("SchemaFile", ColumnType.String, 0, primaryKey: false, nullable: true, ColumnCategory.Formatted, description: "Path to JSON schema file for validation", modularizeType: ColumnModularizeType.Property),
 				new ColumnDefinition("On", ColumnType.Number, 2, primaryKey: false, nullable: true, ColumnCategory.Unknown, minValue: 1, maxValue: 3, description: "When the operation runs: install=1, uninstall=2, both=3. Null is treated as install."),

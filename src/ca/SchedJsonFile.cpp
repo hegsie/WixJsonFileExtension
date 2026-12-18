@@ -7,9 +7,7 @@
 
 static std::wstring NormalizeSchedulerPathKey(LPCWSTR wzPath)
 {
-    std::wstring key = NormalizeWindowsPath(wzPath ? wzPath : L"");
-    std::transform(key.begin(), key.end(), key.begin(), [](wchar_t ch) { return static_cast<wchar_t>(::towlower(ch)); });
-    return key;
+    return NormalizePathKey(wzPath);
 }
 
 static bool EvaluateJsonRowCondition(

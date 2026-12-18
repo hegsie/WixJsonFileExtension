@@ -1224,13 +1224,16 @@ namespace Hegsie.Wix.JsonExtension
 				{
 					flags |= (int)JsonFlags.AllowComments;
 				}
-				if (transactionDefaults.CreateFile == true)
+				if (allowInheritedExistenceGuard)
 				{
-					flags |= (int)JsonFlags.CreateFile;
-				}
-				if (transactionDefaults.CreateIfMissing == true && (flags & (int)JsonFlags.SetValue) != 0)
-				{
-					flags |= (int)JsonFlags.CreateIfMissing;
+					if (transactionDefaults.CreateFile == true)
+					{
+						flags |= (int)JsonFlags.CreateFile;
+					}
+					if (transactionDefaults.CreateIfMissing == true && (flags & (int)JsonFlags.SetValue) != 0)
+					{
+						flags |= (int)JsonFlags.CreateIfMissing;
+					}
 				}
 			}
 
@@ -1716,7 +1719,7 @@ namespace Hegsie.Wix.JsonExtension
 				readFlags |= (int)JsonFlags.Sensitive;
 			}
 
-			var readId = new Identifier(AccessModifier.Section, id.Id + "_Read");
+			var readId = new Identifier(AccessModifier.Section, BuildBoundedRowId(id.Id, "_Read"));
 			section.AddSymbol(new JsonFileSymbol(sourceLineNumbers, readId)
 			{
 				File = file,
@@ -1750,9 +1753,29 @@ namespace Hegsie.Wix.JsonExtension
 					Condition = resolvedCondition
 				};
 
-			var restoreId = new Identifier(AccessModifier.Section, id.Id + "_Restore");
+			var restoreId = new Identifier(AccessModifier.Section, BuildBoundedRowId(id.Id, "_Restore"));
 			FinalizeCompositeSymbol(node, sourceLineNumbers, restoreId, file, elementPath, "[" + property + "]",
 				(int)JsonFlags.MergeJson, componentId, resolvedSequence, null, sensitive, true, restoreDefaults, section);
+		}
+
+		private static string BuildBoundedRowId(string baseId, string suffix)
+		{
+			const int maxPrimaryKeyLength = 72;
+			if (baseId.Length + suffix.Length <= maxPrimaryKeyLength)
+			{
+				return baseId + suffix;
+			}
+
+			uint hash = 2166136261u;
+			foreach (char c in baseId)
+			{
+				hash ^= c;
+				hash *= 16777619u;
+			}
+
+			// Reserve 9 chars for "_" + 8-char uppercase hex FNV-1a hash, plus the suffix.
+			int prefixLen = maxPrimaryKeyLength - 9 - suffix.Length;
+			return $"{baseId.Substring(0, prefixLen)}_{hash:X8}{suffix}";
 		}
 	}
 

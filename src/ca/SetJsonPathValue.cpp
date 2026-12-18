@@ -124,7 +124,12 @@ static bool ParseDeterministicJsonPath(const std::string& jsonPath, std::vector<
                 size_t idx = 0;
                 try
                 {
-                    idx = std::stoull(indexToken);
+                    unsigned long long parsed = std::stoull(indexToken);
+                    if (parsed > (std::numeric_limits<size_t>::max)())
+                    {
+                        return false;
+                    }
+                    idx = static_cast<size_t>(parsed);
                 }
                 catch (const std::exception&)
                 {

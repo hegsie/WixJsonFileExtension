@@ -18,6 +18,8 @@
 #include <iostream>
 #include <fstream>
 #include <sstream>
+// msidefs.h and comdef.h (via propidlbase.h) both define PID_SECURITY; neither is used here.
+#undef PID_SECURITY
 #include <comdef.h>
 #include <regex>
 #include <cstdint>

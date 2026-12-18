@@ -60,6 +60,41 @@ std::wstring NormalizeWindowsPath(__in_z LPCWSTR wzPath)
     return path;
 }
 
+// Canonical case- and separator-insensitive key for comparing Windows file paths across
+// scheduler and deferred-execution maps/sets (e.g. C:\Config\a.json == c:/config/./a.json).
+std::wstring NormalizePathKey(__in_z LPCWSTR wzPath)
+{
+    if (NULL == wzPath || L'\0' == *wzPath)
+    {
+        return L"";
+    }
+
+    std::wstring path(wzPath);
+    for (wchar_t& ch : path)
+    {
+        if (ch == L'/')
+        {
+            ch = L'\\';
+        }
+    }
+
+    if (path.rfind(L"\\\\?\\UNC\\", 0) == 0)
+    {
+        path = L"\\\\" + path.substr(8);
+    }
+    else if (path.rfind(L"\\\\?\\", 0) == 0)
+    {
+        path = path.substr(4);
+    }
+
+    std::wstring normalized = fs::path(path).lexically_normal().wstring();
+    for (wchar_t& ch : normalized)
+    {
+        ch = static_cast<wchar_t>(::towlower(ch));
+    }
+    return normalized;
+}
+
 // Reads a JSON file's raw bytes with bounded retry on transient sharing violations, detects its
 // BOM/encoding (UTF-8, UTF-8 with BOM, UTF-16LE, UTF-16BE), and decodes the content to UTF-8.
 HRESULT ReadJsonTextUtf8(__in_z LPCWSTR wzFile, std::string& utf8Out, __out_opt eJsonEncoding* pEncoding)

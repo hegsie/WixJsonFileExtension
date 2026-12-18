@@ -346,7 +346,7 @@ Expands into an immediate `readValue` row (`OnlyIfExists="yes"`) before `Install
 **Attributes:**
 - `File` - Path to the JSON file (optional when nested in a `JsonTransaction` that sets `File`)
 - `ElementPath` - JSONPath to the JSON object subtree to preserve (e.g. `$.CustomSettings` or `$`)
-- `Property` - (Optional) Uppercase MSI property name carrying the snapshot (defaults to `WIXJSON_PRESERVE_<ID>`)
+- `Property` - (Optional) Uppercase MSI property name carrying the snapshot (defaults to `WIXJSON_PRESERVE_<ID>` when `Id` is already uppercase `[A-Z0-9_]+`, or `WIXJSON_PRESERVE_<SANITIZED>_<8-hex FNV-1a>` when `Id` contains lowercase or non-alphanumeric characters)
 - `Condition` - (Optional) MSI condition guarding the restore `mergeJson` row (defaults to the property name)
 - `Sensitive` - (Optional) Mask the preserved subtree in MSI and transform logs (default: `no`)
 - `Sequence` - (Optional) Relative ordering for the restore row (default: `1`)
@@ -360,7 +360,7 @@ Expands into an immediate `readValue` row (`OnlyIfExists="yes"`) before `Install
 
 ### Grouping with JsonTransaction
 
-For complex JSON manipulations that involve multiple related edits, you can use the `JsonTransaction` element to group `JsonFile`, `AppSettings`, `ConnectionString`, `LoggingLevel`, and `PreserveSettings` children together and share inheritable defaults (`File`, `SchemaFile`, `CreateBackup`, `BackupSuffix`, `RestoreOnUninstall`, `On`, `Sensitive`, `OnlyIfExists`, `OnlyIfNotExists`, `AllowComments`, `CreateFile`, `CreateIfMissing`, `Condition`). Any attribute specified directly on a child element overrides the transaction default. Note that `CreateIfMissing` is inherited only by `JsonFile` `Action="setValue"` children (`AppSettings` controls creation via its own `CreateIfMissing` attribute, which defaults to `yes`), and `PreserveSettings` is install/upgrade-only (cannot inherit `On="uninstall"`, `On="both"`, or `OnlyIfNotExists="yes"`).
+For complex JSON manipulations that involve multiple related edits, you can use the `JsonTransaction` element to group `JsonFile`, `AppSettings`, `ConnectionString`, `LoggingLevel`, and `PreserveSettings` children together and share inheritable defaults (`File`, `SchemaFile`, `CreateBackup`, `BackupSuffix`, `RestoreOnUninstall`, `On`, `Sensitive`, `OnlyIfExists`, `OnlyIfNotExists`, `AllowComments`, `CreateFile`, `CreateIfMissing`, `Condition`). Any attribute specified directly on a child element overrides the transaction default. Note that `CreateIfMissing` is inherited by `JsonFile` `Action="setValue"` and composite `setValue` children (`ConnectionString`, `LoggingLevel`), not by pointer/merge/array actions (`AppSettings` controls creation via its own `CreateIfMissing` attribute, which defaults to `yes`, and setting `CreateIfMissing="no"` opts out of inherited `CreateIfMissing`/`CreateFile`). `PreserveSettings` is install/upgrade-only (cannot inherit `On="uninstall"`, `On="both"`, or `OnlyIfNotExists="yes"`).
 
 **Example:**
 
@@ -504,7 +504,7 @@ The `JsonFile` element supports the following actions:
 | `CreateFile` | No | When set to `yes`, initializes a missing target JSON file (creating parent directories as needed) with `{}` (or `[]` for root array actions) before applying the operation, and deletes the file on MSI rollback. Not supported on `Action="readValue"`. Default is `no` |
 | `CreateIfMissing` | No | When set to `yes` on `Action="setValue"`, creates missing intermediate objects and arrays for deterministic JSONPath expressions (e.g. `$.a.b.c`, `$['a.b']['c']`, `$.items[0].name`) instead of failing with path not found. Mutually exclusive with `OnlyIfExists="yes"`. Default is `no` |
 | `Condition` | No | Optional Windows Installer condition evaluated per row via `MsiEvaluateConditionW`; when false, the operation is skipped without needing a separate `Component` |
-| `Sensitive` | No | When set to `yes`, masks the value and before/after snapshots as `******` in MSI logs (including verbose and dry-run logs) and the JSON transform log while still writing the original, unmasked value to the JSON file (or loading it into `Property` on `readValue`). When the value comes from a Windows Installer property (or when reading a secret with `readValue`), also mark the property hidden, e.g. `<Property Id="API_KEY" Hidden="yes" />` (`MsiHiddenProperties`). Also supported on `AppSettings`, `ConnectionString`, `LoggingLevel`, and `PreserveSettings`. Default is `no` |
+| `Sensitive` | No | When set to `yes`, masks the value and before/after snapshots as `******` in MSI logs (including verbose and dry-run logs) and the JSON transform log while still writing the original, unmasked value to the JSON file (or loading it into `Property` on `readValue`). When the value comes from a Windows Installer property (or when reading a secret with `readValue`), also mark the property hidden, e.g. `<Property Id="API_KEY" Hidden="yes" />` (`MsiHiddenProperties`). Also supported directly on `AppSettings`, `ConnectionString`, and `PreserveSettings` (`LoggingLevel` inherits `Sensitive` from an enclosing `JsonTransaction` without a per-element attribute). Default is `no` |
 
 ### Value Typing
 
@@ -1192,7 +1192,7 @@ Validation is done by the jsoncons JSON Schema validator, so the whole schema is
 - ✅ `integer` (whole numbers only), `format` for the standard formats
 - ✅ `$ref` within the schema document (`definitions` / `$defs`), `allOf`/`anyOf`/`oneOf`/`not`, `if`/`then`/`else`
 
-`$ref` to another file or URL is not resolved; keep referenced definitions inside the schema file. The validation runs after the operation it is attached to, against the whole file, so attach `SchemaFile` to the last operation on a file (or to each one whose intermediate state must be valid).
+`$ref` to another file or URL is not resolved; keep referenced definitions inside the schema file. When two or more consecutive deferred writes target the same file, transforms run in memory as a batch and each unique `SchemaFile` attached to rows in the batch is validated once against the final document before writing to disk; for a single-row run, validation runs immediately after that operation.
 
 > **Upgrading from 7.x:** earlier versions validated only the root type, the root `required` list and the types of top-level properties. Schemas that used to pass may now report violations in nested structures that were previously ignored; those are real mismatches between the file and the schema. Run the install with `JSONEXT_DRYRUN=1` first if in doubt (the validation is skipped in a dry run, but the log shows which operations carry a `SchemaFile`), or check the file with `jsoncli validateSchema`.
 
@@ -1688,7 +1688,7 @@ Values and paths are taken literally: `[PROPERTY]` references are not expanded a
 4. **Schema validation errors**
    - Verify the schema file path is correct and the file is accessible during installation
    - Check that the schema file is valid JSON Schema (Draft 4, Draft 6, Draft 7, Draft 2019-09, or Draft 2020-12 via `jsoncons::jsonschema`)
-   - Review the MSI log for specific validation error messages and failing JSON Pointer locations (values are masked as `***` when `Sensitive="yes"` applies to the file)
+   - Review the MSI log for specific validation error messages and failing JSON Pointer locations (when file-level `Sensitive="yes"` masking applies, failing locations and messages are replaced with `******`)
 
 5. **Property values not expanding**
    - Ensure property names are in uppercase and enclosed in brackets: `[MY_PROPERTY]`
