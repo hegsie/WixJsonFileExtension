@@ -179,13 +179,245 @@ HRESULT ReadJsonTextUtf8(__in_z LPCWSTR wzFile, std::string& utf8Out, __out_opt 
     return S_OK;
 }
 
-HRESULT ReadJsonDocument(__in_z LPCWSTR wzFile, json& out)
+static thread_local bool g_allowJsonComments = false;
+
+ScopedAllowJsonComments::ScopedAllowJsonComments(bool enable)
+    : previous(g_allowJsonComments)
 {
+    g_allowJsonComments = enable;
+}
+
+ScopedAllowJsonComments::~ScopedAllowJsonComments()
+{
+    g_allowJsonComments = previous;
+}
+
+std::string StripJsonCommentsAndTrailingCommas(const std::string& input)
+{
+    std::string noComments;
+    noComments.reserve(input.size());
+    bool inString = false;
+    bool escaped = false;
+
+    for (size_t i = 0; i < input.size(); ++i)
+    {
+        char c = input[i];
+        if (inString)
+        {
+            noComments.push_back(c);
+            if (escaped)
+            {
+                escaped = false;
+            }
+            else if (c == '\\')
+            {
+                escaped = true;
+            }
+            else if (c == '"')
+            {
+                inString = false;
+            }
+            continue;
+        }
+
+        if (c == '"')
+        {
+            inString = true;
+            noComments.push_back(c);
+            continue;
+        }
+
+        // Single-line // comment
+        if (c == '/' && i + 1 < input.size() && input[i + 1] == '/')
+        {
+            i += 2;
+            while (i < input.size() && input[i] != '\n' && input[i] != '\r')
+            {
+                ++i;
+            }
+            if (i < input.size())
+            {
+                noComments.push_back(input[i]);
+            }
+            continue;
+        }
+
+        // Block /* ... */ comment
+        if (c == '/' && i + 1 < input.size() && input[i + 1] == '*')
+        {
+            i += 2;
+            while (i + 1 < input.size() && !(input[i] == '*' && input[i + 1] == '/'))
+            {
+                if (input[i] == '\n' || input[i] == '\r')
+                {
+                    noComments.push_back(input[i]);
+                }
+                ++i;
+            }
+            if (i + 1 < input.size())
+            {
+                ++i; // consume '/'
+            }
+            continue;
+        }
+
+        noComments.push_back(c);
+    }
+
+    // Second pass: remove trailing commas before '}' or ']' outside string literals.
+    std::string out;
+    out.reserve(noComments.size());
+    inString = false;
+    escaped = false;
+
+    for (size_t i = 0; i < noComments.size(); ++i)
+    {
+        char c = noComments[i];
+        if (inString)
+        {
+            out.push_back(c);
+            if (escaped)
+            {
+                escaped = false;
+            }
+            else if (c == '\\')
+            {
+                escaped = true;
+            }
+            else if (c == '"')
+            {
+                inString = false;
+            }
+            continue;
+        }
+
+        if (c == '"')
+        {
+            inString = true;
+            out.push_back(c);
+            continue;
+        }
+
+        if (c == ',')
+        {
+            size_t j = i + 1;
+            while (j < noComments.size() &&
+                   (noComments[j] == ' ' || noComments[j] == '\t' || noComments[j] == '\r' || noComments[j] == '\n'))
+            {
+                ++j;
+            }
+            if (j < noComments.size() && (noComments[j] == '}' || noComments[j] == ']'))
+            {
+                continue; // skip trailing comma
+            }
+        }
+
+        out.push_back(c);
+    }
+
+    return out;
+}
+
+struct JsonFileBatchState
+{
+    std::wstring rawPath;
+    std::wstring normPath;
+    bool loaded = false;
+    bool dirty = false;
+    json doc;
+    JSON_FILE_FORMAT format;
+    JsonFileBatchState* prev = nullptr;
+};
+
+static thread_local JsonFileBatchState* g_pActiveJsonBatch = nullptr;
+
+static bool BatchMatchesFile(__in_z LPCWSTR wzFile)
+{
+    if (!g_pActiveJsonBatch || !wzFile || !*wzFile)
+    {
+        return false;
+    }
+    return 0 == _wcsicmp(NormalizeWindowsPath(wzFile).c_str(), g_pActiveJsonBatch->normPath.c_str());
+}
+
+ScopedJsonFileBatch::ScopedJsonFileBatch(__in_z LPCWSTR wzFile)
+    : m_pState(new JsonFileBatchState())
+{
+    m_pState->rawPath = wzFile ? wzFile : L"";
+    m_pState->normPath = NormalizeWindowsPath(wzFile);
+    m_pState->prev = g_pActiveJsonBatch;
+    g_pActiveJsonBatch = m_pState;
+}
+
+ScopedJsonFileBatch::~ScopedJsonFileBatch()
+{
+    if (m_pState)
+    {
+        g_pActiveJsonBatch = m_pState->prev;
+        delete m_pState;
+        m_pState = nullptr;
+    }
+}
+
+bool ScopedJsonFileBatch::IsDirty() const
+{
+    return m_pState && m_pState->dirty;
+}
+
+static HRESULT WriteJsonOutputDirect(__in_z LPCWSTR wzFile, const json& j, const JSON_FILE_FORMAT* pFormatOverride);
+
+HRESULT ScopedJsonFileBatch::Commit()
+{
+    if (!m_pState || !m_pState->dirty)
+    {
+        return S_OK;
+    }
+
+    JsonFileBatchState* saved = g_pActiveJsonBatch;
+    g_pActiveJsonBatch = m_pState->prev;
+    HRESULT hr = WriteJsonOutputDirect(m_pState->rawPath.c_str(), m_pState->doc, &m_pState->format);
+    g_pActiveJsonBatch = saved;
+    if (SUCCEEDED(hr))
+    {
+        m_pState->dirty = false;
+    }
+    return hr;
+}
+
+HRESULT ReadJsonDocument(__in_z LPCWSTR wzFile, json& out, bool fAllowComments)
+{
+    if (BatchMatchesFile(wzFile))
+    {
+        if (!g_pActiveJsonBatch->loaded)
+        {
+            std::string utf8;
+            HRESULT hr = ReadJsonTextUtf8(wzFile, utf8, NULL);
+            if (FAILED(hr))
+            {
+                return hr;
+            }
+            g_pActiveJsonBatch->format = DetectJsonFileFormat(wzFile);
+            if (fAllowComments || g_allowJsonComments)
+            {
+                utf8 = StripJsonCommentsAndTrailingCommas(utf8);
+            }
+            g_pActiveJsonBatch->doc = json::parse(utf8);
+            g_pActiveJsonBatch->loaded = true;
+        }
+        out = g_pActiveJsonBatch->doc;
+        return S_OK;
+    }
+
     std::string utf8;
     HRESULT hr = ReadJsonTextUtf8(wzFile, utf8, NULL);
     if (FAILED(hr))
     {
         return hr;
+    }
+
+    if (fAllowComments || g_allowJsonComments)
+    {
+        utf8 = StripJsonCommentsAndTrailingCommas(utf8);
     }
 
     out = json::parse(utf8);
@@ -342,7 +574,7 @@ std::string SerializeJson(const json& j, const JSON_FILE_FORMAT& format)
 // preserves the original file's attributes and ACLs). The original file is never truncated
 // before the new content is safely on disk, so a serialization or write failure - or a crash
 // mid-write - cannot corrupt the target. The existing file's formatting conventions are kept.
-HRESULT WriteJsonOutput(__in_z LPCWSTR wzFile, const json& j)
+static HRESULT WriteJsonOutputDirect(__in_z LPCWSTR wzFile, const json& j, const JSON_FILE_FORMAT* pFormatOverride)
 {
     try
     {
@@ -351,7 +583,7 @@ HRESULT WriteJsonOutput(__in_z LPCWSTR wzFile, const json& j)
             return E_INVALIDARG;
         }
 
-        JSON_FILE_FORMAT format = DetectJsonFileFormat(wzFile);
+        JSON_FILE_FORMAT format = pFormatOverride ? *pFormatOverride : DetectJsonFileFormat(wzFile);
         std::string serialized = EncodeJsonBytes(SerializeJson(j, format), format.encoding);
 
         fs::path targetPath(NormalizeWindowsPath(wzFile));
@@ -447,6 +679,22 @@ HRESULT WriteJsonOutput(__in_z LPCWSTR wzFile, const json& j)
         WcaLog(LOGMSG_STANDARD, "WixJsonFile: Error - Unknown error while writing file '%ls'", wzFile);
         return E_FAIL;
     }
+}
+
+HRESULT WriteJsonOutput(__in_z LPCWSTR wzFile, const json& j)
+{
+    if (BatchMatchesFile(wzFile))
+    {
+        if (!g_pActiveJsonBatch->loaded)
+        {
+            g_pActiveJsonBatch->format = DetectJsonFileFormat(wzFile);
+            g_pActiveJsonBatch->loaded = true;
+        }
+        g_pActiveJsonBatch->doc = j;
+        g_pActiveJsonBatch->dirty = true;
+        return S_OK;
+    }
+    return WriteJsonOutputDirect(wzFile, j, nullptr);
 }
 
 // Parses an authored attribute value into a JSON value. Values that parse as JSON (numbers,

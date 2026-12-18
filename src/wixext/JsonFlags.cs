@@ -22,6 +22,13 @@
 		// Sensitive="yes": mask Value and before/after snapshots in MSI and transform logs.
 		Sensitive = 16384,
 		// OnlyIfNotExists="yes": skip write operations when the target path already exists.
-		OnlyIfNotExists = 32768
+		OnlyIfNotExists = 32768,
+		// Deep merge actions (RFC 7396 JSON Merge Patch)
+		MergeJson = 65536,
+		MergeFile = 131072,
+		// AllowComments="yes": strip // and /* */ comments and trailing commas before parsing.
+		AllowComments = 262144,
+		// CreateFile="yes": initialize a missing target JSON file before applying write operations.
+		CreateFile = 524288
 	}
 }

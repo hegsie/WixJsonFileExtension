@@ -64,7 +64,7 @@ extern "C" UINT WINAPI ReadValueJsonFile(
                     try
                     {
                         json fileJson;
-                        HRESULT hrRead = ReadJsonDocument(pxfc->pwzFile, fileJson);
+                        HRESULT hrRead = ReadJsonDocument(pxfc->pwzFile, fileJson, flags.test(FLAG_ALLOWCOMMENTS));
                         if (FAILED(hrRead))
                         {
                             WcaLog(LOGMSG_STANDARD, "Failed to read file %ls (hr=0x%08X), setting default",

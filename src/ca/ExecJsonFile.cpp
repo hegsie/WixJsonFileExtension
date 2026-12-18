@@ -1,6 +1,104 @@
 #include "stdafx.h"
 #include "JsonFile.h"
+#include <algorithm>
+#include <cwctype>
 #include <set>
+#include <vector>
+
+namespace
+{
+struct DeferredJsonRecord
+{
+    int flags = 0;
+    std::wstring file;
+    std::wstring elementPath;
+    std::wstring value;
+    int index = -1;
+    std::wstring schemaFile;
+    std::wstring backupSuffix;
+    int valueType = jvtAuto;
+    std::wstring culture;
+    bool isRestore = false;
+};
+
+static std::wstring NormalizeKey(const std::wstring& path)
+{
+    std::wstring key = NormalizeWindowsPath(path.c_str());
+    std::transform(key.begin(), key.end(), key.begin(), [](wchar_t ch) { return static_cast<wchar_t>(::towlower(ch)); });
+    return key;
+}
+
+static void EmitLocalizedMsiError(HRESULT hr, const std::wstring& file, const std::wstring& elementPath)
+{
+    UINT errId = MapJsonHresultToMsiError(hr);
+    if (errId != 0)
+    {
+        WcaErrorMessage(errId, hr, INSTALLMESSAGE_ERROR | MB_OK, 2, file.c_str(), elementPath.c_str());
+    }
+}
+
+static void WriteTransformLogRecord(
+    LPCWSTR wzTransformLog,
+    LPCWSTR wzPhase,
+    const DeferredJsonRecord& rec,
+    const JSON_OPERATION_TRACE& trace,
+    const std::string& backupNote,
+    HRESULT hr)
+{
+    try
+    {
+        std::string fileUtf8, pathUtf8, valueUtf8, schemaUtf8, phaseUtf8;
+        WideToUtf8(rec.file.c_str(), fileUtf8);
+        WideToUtf8(rec.elementPath.c_str(), pathUtf8);
+        WideToUtf8(rec.value.c_str(), valueUtf8);
+        WideToUtf8(rec.schemaFile.c_str(), schemaUtf8);
+        WideToUtf8(wzPhase ? wzPhase : L"", phaseUtf8);
+
+        auto snapshot = [](const std::string& text) -> json
+        {
+            try { return json::parse(text); }
+            catch (const std::exception&) { return json(text); }
+        };
+
+        SYSTEMTIME st;
+        ::GetSystemTime(&st);
+        char szTime[32];
+        ::StringCchPrintfA(szTime, std::size(szTime), "%04u-%02u-%02uT%02u:%02u:%02uZ",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+
+        char szHr[16];
+        ::StringCchPrintfA(szHr, std::size(szHr), "0x%08X", static_cast<unsigned int>(hr));
+
+        json entry;
+        entry["timestamp"] = std::string(szTime);
+        entry["phase"] = phaseUtf8;
+        entry["file"] = fileUtf8;
+        entry["action"] = rec.isRestore ? "restoreBackup" : JsonActionName(rec.flags);
+        entry["elementPath"] = pathUtf8;
+        entry["value"] = IsSensitiveFlags(rec.flags) ? std::string(JSON_SENSITIVE_MASK) : valueUtf8;
+        entry["index"] = rec.index;
+        entry["flags"] = rec.flags;
+        if (jvtAuto != rec.valueType) { entry["valueType"] = JsonValueTypeName(rec.valueType); }
+        if (!rec.culture.empty()) { std::string cultureUtf8; WideToUtf8(rec.culture.c_str(), cultureUtf8); entry["culture"] = cultureUtf8; }
+        if (!schemaUtf8.empty()) { entry["schemaFile"] = schemaUtf8; }
+        if (!backupNote.empty()) { entry["backup"] = backupNote; }
+        entry["outcome"] = trace.outcome;
+        entry["hresult"] = std::string(szHr);
+        entry["before"] = snapshot(trace.before);
+        if (!trace.after.empty()) { entry["after"] = snapshot(trace.after); }
+
+        HRESULT hrLog = AppendTransformLogEntry(wzTransformLog, entry);
+        if (FAILED(hrLog))
+        {
+            WcaLog(LOGMSG_STANDARD, "WixJsonFile: Warning - could not write transform log '%ls' (hr=0x%08X); continuing", wzTransformLog, static_cast<unsigned int>(hrLog));
+        }
+    }
+    catch (const std::exception& e)
+    {
+        WcaLog(LOGMSG_STANDARD, "WixJsonFile: Warning - transform log entry failed: %s; continuing", e.what());
+    }
+}
+}
 
 /******************************************************************
  * ExecJsonFile - entry point for JsonFile Custom Action
@@ -23,8 +121,11 @@ extern "C" UINT WINAPI ExecJsonFile(
     LPWSTR sczCulture = NULL;
     int iValueType = jvtAuto;
 
-    // Files backed up in this action (CreateBackup applies once per file per transaction).
+    // Files backed up in this action (CreateBackup applies once per file per transaction),
+    // buffered deferred records for per-file batching, and files touched by sensitive rows.
     std::set<std::wstring> backedUp;
+    std::set<std::wstring> sensitiveFiles;
+    std::vector<DeferredJsonRecord> records;
 
     int iFlags = 0;
     int iIndex = -1;
@@ -61,7 +162,8 @@ extern "C" UINT WINAPI ExecJsonFile(
         WcaLog(LOGMSG_STANDARD, "WixJsonFile: DRY RUN (%ls phase) - no JSON file will be modified", sczPhase);
     }
 
-    // loop through all the passed in data
+    // Parse all deferred records upfront so consecutive write operations on the same file can be
+    // batched into one parse, one unique-schema validation pass, and one atomic write.
     while (pwz && *pwz)
     {
         hr = WcaReadIntegerFromCaData(&pwz, &iFlags);
@@ -70,25 +172,6 @@ extern "C" UINT WINAPI ExecJsonFile(
         hr = WcaReadStringFromCaData(&pwz, &sczFile);
         ExitOnFailure(hr, "WixJsonFile: Failed to read file name from custom action data")
 
-        WcaLog(LOGMSG_STANDARD, "WixJsonFile: Configuring JSON file: %ls (flags=%d)", sczFile, iFlags);
-
-        // Check if file exists before attempting operations
-        if (sczFile && *sczFile)
-        {
-            std::wstring normFile = NormalizeWindowsPath(sczFile);
-            DWORD dwAttrib = ::GetFileAttributesW(normFile.c_str());
-            if (dwAttrib == INVALID_FILE_ATTRIBUTES)
-            {
-                DWORD dwError = ::GetLastError();
-                WcaLog(LOGMSG_STANDARD, "WixJsonFile: WARNING - File does not exist or is inaccessible: %ls (error=%d)", sczFile, dwError);
-            }
-            else
-            {
-                WcaLog(LOGMSG_VERBOSE, "WixJsonFile: File exists: %ls (attrib=0x%08X)", sczFile, dwAttrib);
-            }
-        }
-
-        // Get path, name, and value to be written
         hr = WcaReadStringFromCaData(&pwz, &sczElementPath);
         ExitOnFailure(hr, "WixJsonFile: Failed to get ElementPath for file '%ls'", sczFile)
 
@@ -110,41 +193,92 @@ extern "C" UINT WINAPI ExecJsonFile(
         hr = WcaReadStringFromCaData(&pwz, &sczCulture);
         ExitOnFailure(hr, "WixJsonFile: Failed to get Culture for WixJsonFile")
 
-        JSON_OPERATION_TRACE trace;
-        std::string backupNote;
-        const bool fRestoreRecord = 0 != (iFlags & (1 << FLAG_RESTOREBACKUP)) && 0 == (iFlags & ((1 << FLAG_RESTOREBACKUP) - 1));
+        DeferredJsonRecord rec;
+        rec.flags = iFlags;
+        rec.file = sczFile ? sczFile : L"";
+        rec.elementPath = sczElementPath ? sczElementPath : L"";
+        rec.value = sczValue ? sczValue : L"";
+        rec.index = iIndex;
+        rec.schemaFile = sczSchemaFile ? sczSchemaFile : L"";
+        rec.backupSuffix = sczBackupSuffix ? sczBackupSuffix : L"";
+        rec.valueType = iValueType;
+        rec.culture = sczCulture ? sczCulture : L"";
+        rec.isRestore = 0 != (iFlags & (1 << FLAG_RESTOREBACKUP)) && 0 == (iFlags & ((1 << FLAG_RESTOREBACKUP) - 1));
 
-        if (fRestoreRecord)
+        if (IsSensitiveFlags(rec.flags) && !rec.file.empty())
         {
-            // Synthesized by the uninstall scheduler: put the backup back before anything else
-            // touches the file. No backup is not an error - the file was never modified, or it
-            // was already restored.
-            const bool fSensitiveRestore = IsSensitiveFlags(iFlags);
-            trace.before = fSensitiveRestore ? std::string(JSON_SENSITIVE_MASK) : DescribeJsonAtPath(sczFile, "$", false);
+            sensitiveFiles.insert(NormalizeKey(rec.file));
+        }
+        records.push_back(std::move(rec));
+    }
+
+    for (size_t i = 0; i < records.size(); )
+    {
+        const DeferredJsonRecord& first = records[i];
+        std::wstring firstKey = NormalizeKey(first.file);
+        const bool fFileSensitive = sensitiveFiles.count(firstKey) > 0;
+
+        if (first.isRestore)
+        {
+            WcaLog(LOGMSG_STANDARD, "WixJsonFile: Configuring JSON file: %ls (flags=%d)", first.file.c_str(), first.flags);
+            JSON_OPERATION_TRACE trace;
+            const bool fSensitiveRestore = IsSensitiveFlags(first.flags) || fFileSensitive;
+            trace.before = fSensitiveRestore ? std::string(JSON_SENSITIVE_MASK) : DescribeJsonAtPath(first.file.c_str(), "$", false);
             if (iOptions & JSON_OPTION_DRYRUN)
             {
-                WcaLog(LOGMSG_STANDARD, "WixJsonFile: DRY RUN - would restore '%ls' from '%ls'", sczFile, JsonBackupPath(sczFile, sczBackupSuffix).c_str());
+                WcaLog(LOGMSG_STANDARD, "WixJsonFile: DRY RUN - would restore '%ls' from '%ls'",
+                    first.file.c_str(), JsonBackupPath(first.file.c_str(), first.backupSuffix.c_str()).c_str());
                 trace.outcome = "dry-run";
                 hr = S_OK;
             }
             else
             {
                 bool fRestored = false;
-                hr = RestoreJsonFileBackup(sczFile, sczBackupSuffix, &fRestored);
+                hr = RestoreJsonFileBackup(first.file.c_str(), first.backupSuffix.c_str(), &fRestored);
                 trace.outcome = FAILED(hr) ? "failed" : (fRestored ? "applied" : "skipped");
-                trace.after = fSensitiveRestore ? std::string(JSON_SENSITIVE_MASK) : DescribeJsonAtPath(sczFile, "$", false);
+                trace.after = fSensitiveRestore ? std::string(JSON_SENSITIVE_MASK) : DescribeJsonAtPath(first.file.c_str(), "$", false);
+            }
+
+            if (fTransformLog)
+            {
+                WriteTransformLogRecord(sczTransformLog, sczPhase, first, trace, "", hr);
+            }
+            if (FAILED(hr))
+            {
+                EmitLocalizedMsiError(hr, first.file, first.elementPath);
+                ExitOnFailure(hr, "WixJsonFile: Failed while restoring file '%ls' from its backup", first.file.c_str())
+            }
+            ++i;
+            continue;
+        }
+
+        // Find maximal consecutive run of non-restore write records targeting the same file.
+        size_t runEnd = i + 1;
+        if (!(iOptions & JSON_OPTION_DRYRUN))
+        {
+            while (runEnd < records.size() && !records[runEnd].isRestore && NormalizeKey(records[runEnd].file) == firstKey)
+            {
+                ++runEnd;
             }
         }
-        else
+
+        const bool fBatched = (runEnd - i) > 1;
+        const int baseRecOptions = iOptions | (fFileSensitive ? JSON_OPTION_MASK_SNAPSHOTS : 0);
+
+        if (!fBatched)
         {
-            if ((iFlags & (1 << FLAG_CREATEBACKUP)) && !(iOptions & JSON_OPTION_DRYRUN) && backedUp.insert(sczFile).second)
+            WcaLog(LOGMSG_STANDARD, "WixJsonFile: Configuring JSON file: %ls (flags=%d)", first.file.c_str(), first.flags);
+            JSON_OPERATION_TRACE trace;
+            std::string backupNote;
+
+            if ((first.flags & (1 << FLAG_CREATEBACKUP)) && !(iOptions & JSON_OPTION_DRYRUN) && backedUp.insert(firstKey).second)
             {
                 bool fCreated = false;
-                hr = BackupJsonFile(sczFile, sczBackupSuffix, &fCreated);
+                hr = BackupJsonFile(first.file.c_str(), first.backupSuffix.c_str(), &fCreated);
                 if (SUCCEEDED(hr))
                 {
                     std::string backupUtf8;
-                    WideToUtf8(JsonBackupPath(sczFile, sczBackupSuffix).c_str(), backupUtf8);
+                    WideToUtf8(JsonBackupPath(first.file.c_str(), first.backupSuffix.c_str()).c_str(), backupUtf8);
                     backupNote = fCreated ? backupUtf8 : "";
                     hr = S_OK;
                 }
@@ -152,78 +286,124 @@ extern "C" UINT WINAPI ExecJsonFile(
 
             if (SUCCEEDED(hr))
             {
-                hr = UpdateJsonFile(sczFile, sczElementPath, sczValue, iFlags, iIndex, sczSchemaFile, iOptions, fTransformLog ? &trace : NULL, iValueType, sczCulture);
+                hr = UpdateJsonFile(first.file.c_str(), first.elementPath.c_str(), first.value.c_str(),
+                    first.flags, first.index, first.schemaFile.c_str(), baseRecOptions,
+                    fTransformLog ? &trace : NULL, first.valueType, first.culture.c_str());
             }
             else
             {
                 trace.outcome = "failed";
             }
+
+            if (fTransformLog)
+            {
+                WriteTransformLogRecord(sczTransformLog, sczPhase, first, trace, backupNote, hr);
+            }
+            if (FAILED(hr))
+            {
+                EmitLocalizedMsiError(hr, first.file, first.elementPath);
+                ExitOnFailure(hr, "WixJsonFile: Failed while updating file '%ls' at path '%ls'", first.file.c_str(), first.elementPath.c_str())
+            }
+            ++i;
+            continue;
         }
 
-        if (fTransformLog)
+        // Batched execution: read once, apply all consecutive rows for this file in memory,
+        // validate each unique schema once, and commit once atomically.
+        WcaLog(LOGMSG_VERBOSE, "WixJsonFile: Batching %u consecutive operations for file '%ls'",
+            static_cast<unsigned int>(runEnd - i), first.file.c_str());
+
+        std::string batchBackupNote;
+        for (size_t j = i; j < runEnd; ++j)
         {
-            // One record per operation, written before a failure aborts the loop so the log
-            // shows what failed. Snapshots are stored as JSON when they parse as such (the
-            // normal case) and as the marker string otherwise ("<no match>", ...).
-            try
+            if ((records[j].flags & (1 << FLAG_CREATEBACKUP)) && backedUp.insert(firstKey).second)
             {
-                std::string fileUtf8, pathUtf8, valueUtf8, schemaUtf8, phaseUtf8;
-                WideToUtf8(sczFile, fileUtf8);
-                WideToUtf8(sczElementPath, pathUtf8);
-                WideToUtf8(sczValue ? sczValue : L"", valueUtf8);
-                WideToUtf8(sczSchemaFile ? sczSchemaFile : L"", schemaUtf8);
-                WideToUtf8(sczPhase ? sczPhase : L"", phaseUtf8);
-
-                auto snapshot = [](const std::string& text) -> json
+                bool fCreated = false;
+                hr = BackupJsonFile(first.file.c_str(), records[j].backupSuffix.c_str(), &fCreated);
+                if (FAILED(hr))
                 {
-                    try { return json::parse(text); }
-                    catch (const std::exception&) { return json(text); }
-                };
-
-                SYSTEMTIME st;
-                ::GetSystemTime(&st);
-                char szTime[32];
-                ::StringCchPrintfA(szTime, std::size(szTime), "%04u-%02u-%02uT%02u:%02u:%02uZ",
-                    st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-
-                char szHr[16];
-                ::StringCchPrintfA(szHr, std::size(szHr), "0x%08X", static_cast<unsigned int>(hr));
-
-                json entry;
-                entry["timestamp"] = std::string(szTime);
-                entry["phase"] = phaseUtf8;
-                entry["file"] = fileUtf8;
-                entry["action"] = fRestoreRecord ? "restoreBackup" : JsonActionName(iFlags);
-                entry["elementPath"] = pathUtf8;
-                entry["value"] = IsSensitiveFlags(iFlags) ? std::string(JSON_SENSITIVE_MASK) : valueUtf8;
-                entry["index"] = iIndex;
-                entry["flags"] = iFlags;
-                if (jvtAuto != iValueType) { entry["valueType"] = JsonValueTypeName(iValueType); }
-                if (sczCulture && *sczCulture) { std::string cultureUtf8; WideToUtf8(sczCulture, cultureUtf8); entry["culture"] = cultureUtf8; }
-                if (!schemaUtf8.empty()) { entry["schemaFile"] = schemaUtf8; }
-                if (!backupNote.empty()) { entry["backup"] = backupNote; }
-                entry["outcome"] = trace.outcome;
-                entry["hresult"] = std::string(szHr);
-                entry["before"] = snapshot(trace.before);
-                if (!trace.after.empty()) { entry["after"] = snapshot(trace.after); }
-
-                HRESULT hrLog = AppendTransformLogEntry(sczTransformLog, entry);
-                if (FAILED(hrLog))
+                    if (fTransformLog)
+                    {
+                        JSON_OPERATION_TRACE trace;
+                        trace.outcome = "failed";
+                        WriteTransformLogRecord(sczTransformLog, sczPhase, records[j], trace, "", hr);
+                    }
+                    EmitLocalizedMsiError(hr, first.file, records[j].elementPath);
+                    ExitOnFailure(hr, "WixJsonFile: Failed while backing up file '%ls'", first.file.c_str())
+                }
+                if (fCreated)
                 {
-                    WcaLog(LOGMSG_STANDARD, "WixJsonFile: Warning - could not write transform log '%ls' (hr=0x%08X); continuing", sczTransformLog, static_cast<unsigned int>(hrLog));
+                    WideToUtf8(JsonBackupPath(first.file.c_str(), records[j].backupSuffix.c_str()).c_str(), batchBackupNote);
+                }
+                break;
+            }
+        }
+
+        {
+            ScopedJsonFileBatch batch(first.file.c_str());
+            std::vector<std::wstring> uniqueSchemas;
+            std::set<std::wstring> seenSchemas;
+            std::wstring failedPath;
+
+            for (size_t j = i; j < runEnd; ++j)
+            {
+                const DeferredJsonRecord& rec = records[j];
+                WcaLog(LOGMSG_STANDARD, "WixJsonFile: Configuring JSON file: %ls (flags=%d)", rec.file.c_str(), rec.flags);
+                JSON_OPERATION_TRACE trace;
+
+                hr = UpdateJsonFile(rec.file.c_str(), rec.elementPath.c_str(), rec.value.c_str(),
+                    rec.flags, rec.index, rec.schemaFile.c_str(), baseRecOptions | JSON_OPTION_DEFER_SCHEMA,
+                    fTransformLog ? &trace : NULL, rec.valueType, rec.culture.c_str());
+
+                if (fTransformLog)
+                {
+                    WriteTransformLogRecord(sczTransformLog, sczPhase, rec, trace, (j == i) ? batchBackupNote : "", hr);
+                }
+
+                if (FAILED(hr))
+                {
+                    failedPath = rec.elementPath;
+                    break;
+                }
+
+                if ((rec.flags & (1 << FLAG_VALIDATESCHEMA)) && !rec.schemaFile.empty())
+                {
+                    std::wstring schemaKey = NormalizeKey(rec.schemaFile);
+                    if (seenSchemas.insert(schemaKey).second)
+                    {
+                        uniqueSchemas.push_back(rec.schemaFile);
+                    }
                 }
             }
-            catch (const std::exception& e)
+
+            if (SUCCEEDED(hr) && batch.IsDirty())
             {
-                WcaLog(LOGMSG_STANDARD, "WixJsonFile: Warning - transform log entry failed: %s; continuing", e.what());
+                for (const std::wstring& schema : uniqueSchemas)
+                {
+                    WcaLog(LOGMSG_VERBOSE, "Validating batched JSON against schema: %ls", schema.c_str());
+                    hr = ValidateJsonSchema(first.file.c_str(), schema.c_str(), fFileSensitive);
+                    if (FAILED(hr))
+                    {
+                        WcaLog(LOGMSG_STANDARD, "Schema validation failed");
+                        failedPath = schema;
+                        break;
+                    }
+                }
+            }
+
+            if (SUCCEEDED(hr))
+            {
+                hr = batch.Commit();
+            }
+
+            if (FAILED(hr))
+            {
+                EmitLocalizedMsiError(hr, first.file, failedPath);
+                ExitOnFailure(hr, "WixJsonFile: Failed while updating file '%ls' at path '%ls'", first.file.c_str(), failedPath.c_str())
             }
         }
 
-        if (fRestoreRecord)
-        {
-            ExitOnFailure(hr, "WixJsonFile: Failed while restoring file '%ls' from its backup", sczFile)
-        }
-        ExitOnFailure(hr, "WixJsonFile: Failed while updating file '%ls' at path '%ls'", sczFile, sczElementPath)
+        i = runEnd;
     }
 
 LExit:
